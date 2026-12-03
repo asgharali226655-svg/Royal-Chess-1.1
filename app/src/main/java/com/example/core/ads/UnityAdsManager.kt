@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -52,11 +53,20 @@ object UnityAdsManager {
     const val REWARDED_COINS_AMOUNT = 25
     private const val TEST_MODE = false
     private const val INTERSTITIAL_LOAD_TIMEOUT_MS = 1_600L
+    private const val INIT_WAIT_TIMEOUT_MS = 8_000L
+    private const val REWARDED_LOAD_TIMEOUT_MS = 10_000L
     private const val PREFS_NAME = "royal_chess_unity_ads_cache"
     private const val UNCONFIGURED_PLACEMENT_TTL_MS = 6L * 60L * 60L * 1000L
 
+    private data class PendingRewardedRequest(
+        val activityRef: WeakReference<Activity>,
+        val onRewardEarned: (Int) -> Unit,
+        val onStatusMessage: (String) -> Unit
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val initStarted = AtomicBoolean(false)
+    private val isInitializing = AtomicBoolean(false)
     private val networkObserverRegistered = AtomicBoolean(false)
     private val unconfiguredPlacements = Collections.synchronizedSet(mutableSetOf<String>())
 
@@ -68,6 +78,9 @@ object UnityAdsManager {
     private var isInterstitialLoaded: Boolean = false
     @Volatile
     private var isRewardedLoaded: Boolean = false
+    @Volatile
+    private var pendingRewardedRequest: PendingRewardedRequest? = null
+    private var pendingInitTimeoutRunnable: Runnable? = null
 
     private val _state = MutableStateFlow(UnityAdsUiState())
     val state: StateFlow<UnityAdsUiState> = _state.asStateFlow()
@@ -80,7 +93,13 @@ object UnityAdsManager {
         val appContext = context.applicationContext
         appContextRef = appContext
         registerNetworkObserver(appContext)
+        if (UnityAds.isInitialized) {
+            isInitializing.set(false)
+            _state.update { it.copy(isInitialized = true) }
+            return
+        }
         if (!initStarted.compareAndSet(false, true)) return
+        isInitializing.set(true)
         runCatching {
             UnityAds.debugMode = false
             UnityAds.initialize(
@@ -90,25 +109,64 @@ object UnityAdsManager {
                 object : IUnityAdsInitializationListener {
                     override fun onInitializationComplete() {
                         runCatching { DeviceLog.setLogLevel(0) }
+                        isInitializing.set(false)
                         Log.i(TAG, "Unity Ads initialized (Game ID $UNITY_ANDROID_GAME_ID)")
-                        _state.update { it.copy(isInitialized = true) }
-                        preloadInterstitial()
-                        preloadRewarded()
+                        mainHandler.post {
+                            pendingInitTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                            pendingInitTimeoutRunnable = null
+                            _state.update { it.copy(isInitialized = true) }
+                            preloadInterstitial()
+                            val pending = pendingRewardedRequest
+                            pendingRewardedRequest = null
+                            if (pending != null) {
+                                val act = pending.activityRef.get()
+                                if (act != null && !act.isFinishing && !act.isDestroyed) {
+                                    loadAndShowRewardedAd(act, pending.onRewardEarned, pending.onStatusMessage)
+                                } else {
+                                    _state.update { it.copy(isLoadingRewarded = false) }
+                                    preloadRewarded()
+                                }
+                            } else {
+                                preloadRewarded()
+                            }
+                        }
                     }
 
                     override fun onInitializationFailed(
                         error: UnityAds.UnityAdsInitializationError?,
                         message: String?
                     ) {
-                        Log.w(TAG, "Unity Ads init failed ($error): $message")
+                        isInitializing.set(false)
                         initStarted.set(false)
+                        Log.w(TAG, "Unity Ads init failed ($error): $message")
+                        mainHandler.post {
+                            pendingInitTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                            pendingInitTimeoutRunnable = null
+                            val pending = pendingRewardedRequest
+                            pendingRewardedRequest = null
+                            _state.update { it.copy(isLoadingRewarded = false) }
+                            pending?.onStatusMessage?.invoke(
+                                "Unable to connect to Unity Ads right now. Check your internet connection and try again."
+                            )
+                        }
                     }
                 }
             )
             DeviceLog.setLogLevel(0)
         }.onFailure { error ->
-            Log.w(TAG, "Unity Ads initialize threw: ${error.message}")
+            isInitializing.set(false)
             initStarted.set(false)
+            Log.w(TAG, "Unity Ads initialize threw: ${error.message}")
+            mainHandler.post {
+                pendingInitTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                pendingInitTimeoutRunnable = null
+                val pending = pendingRewardedRequest
+                pendingRewardedRequest = null
+                _state.update { it.copy(isLoadingRewarded = false) }
+                pending?.onStatusMessage?.invoke(
+                    "Unable to initialize Unity Ads right now. Please try again shortly."
+                )
+            }
         }
     }
 
@@ -420,19 +478,7 @@ object UnityAdsManager {
             return
         }
 
-        if (!UnityAds.isInitialized) {
-            initStarted.set(false)
-            initialize(activity.applicationContext)
-            onStatusMessage("Preparing ad service... Please tap again in a moment.")
-            return
-        }
-
-        if (_state.value.isLoadingRewarded || _state.value.isShowingAd) {
-            return
-        }
-
-        if (isRewardedLoaded) {
-            presentLoadedRewardedAd(activity, onRewardEarned, onStatusMessage)
+        if (_state.value.isShowingAd || _state.value.isLoadingRewarded) {
             return
         }
 
@@ -443,17 +489,90 @@ object UnityAdsManager {
             return
         }
 
+        if (!UnityAds.isInitialized) {
+            pendingRewardedRequest = PendingRewardedRequest(
+                activityRef = WeakReference(activity),
+                onRewardEarned = onRewardEarned,
+                onStatusMessage = onStatusMessage
+            )
+            _state.update { it.copy(isLoadingRewarded = true) }
+            onStatusMessage("Connecting to Unity Ads...")
+
+            pendingInitTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            val timeoutRunnable = Runnable {
+                val timedOutReq = pendingRewardedRequest
+                if (timedOutReq != null && !UnityAds.isInitialized) {
+                    pendingRewardedRequest = null
+                    isInitializing.set(false)
+                    initStarted.set(false)
+                    _state.update { it.copy(isLoadingRewarded = false) }
+                    timedOutReq.onStatusMessage(
+                        "Unity Ads connection timed out. Check your internet connection and try again."
+                    )
+                }
+            }
+            pendingInitTimeoutRunnable = timeoutRunnable
+            mainHandler.postDelayed(timeoutRunnable, INIT_WAIT_TIMEOUT_MS)
+
+            if (!isInitializing.get()) {
+                initStarted.set(false)
+                initialize(activity.applicationContext)
+            }
+            return
+        }
+
+        loadAndShowRewardedAd(activity, onRewardEarned, onStatusMessage)
+    }
+
+    private fun loadAndShowRewardedAd(
+        activity: Activity,
+        onRewardEarned: (coins: Int) -> Unit,
+        onStatusMessage: (String) -> Unit
+    ) {
+        if (activity.isFinishing || activity.isDestroyed) {
+            _state.update { it.copy(isLoadingRewarded = false) }
+            onStatusMessage("Unable to open ad right now. Please try again.")
+            return
+        }
+
+        if (isRewardedLoaded) {
+            _state.update { it.copy(isLoadingRewarded = false) }
+            presentLoadedRewardedAd(activity, onRewardEarned, onStatusMessage)
+            return
+        }
+
+        if (isPlacementKnownUnconfigured(activity, PLACEMENT_REWARDED)) {
+            _state.update { it.copy(isLoadingRewarded = false) }
+            onStatusMessage(
+                "Rewarded video placement ($PLACEMENT_REWARDED) is not active for Unity Game ID $UNITY_ANDROID_GAME_ID yet. Earn Royal Coins via Daily Puzzles (+25) and Learn Chess (+50)!"
+            )
+            return
+        }
+
         _state.update { it.copy(isLoadingRewarded = true) }
         onStatusMessage("Loading rewarded ad...")
+
+        val loadSettled = AtomicBoolean(false)
+        val loadTimeoutRunnable = Runnable {
+            if (loadSettled.compareAndSet(false, true)) {
+                _state.update { it.copy(isLoadingRewarded = false) }
+                onStatusMessage("Rewarded ad timed out while loading. Please try again.")
+            }
+        }
+        mainHandler.postDelayed(loadTimeoutRunnable, REWARDED_LOAD_TIMEOUT_MS)
+
         runCatching {
             UnityAds.load(
                 PLACEMENT_REWARDED,
                 UnityAdsLoadOptions(),
                 object : IUnityAdsLoadListener {
                     override fun onUnityAdsAdLoaded(placementId: String?) {
+                        mainHandler.removeCallbacks(loadTimeoutRunnable)
                         isRewardedLoaded = true
                         _state.update { it.copy(isRewardedReady = true, isLoadingRewarded = false) }
-                        presentLoadedRewardedAd(activity, onRewardEarned, onStatusMessage)
+                        if (loadSettled.compareAndSet(false, true)) {
+                            presentLoadedRewardedAd(activity, onRewardEarned, onStatusMessage)
+                        }
                     }
 
                     override fun onUnityAdsFailedToLoad(
@@ -461,6 +580,7 @@ object UnityAdsManager {
                         error: UnityAds.UnityAdsLoadError?,
                         message: String?
                     ) {
+                        mainHandler.removeCallbacks(loadTimeoutRunnable)
                         isRewardedLoaded = false
                         _state.update { it.copy(isRewardedReady = false, isLoadingRewarded = false) }
                         val missingPlacement = isMissingPlacementError(error, message)
@@ -468,23 +588,28 @@ object UnityAdsManager {
                             markPlacementUnconfigured(activity, PLACEMENT_REWARDED)
                         }
                         Log.i(TAG, "Rewarded ad unavailable ($error): $message")
-                        mainHandler.post {
-                            onStatusMessage(
-                                if (missingPlacement) {
-                                    "Rewarded video placement ($PLACEMENT_REWARDED) is not active for Unity Game ID $UNITY_ANDROID_GAME_ID yet. Earn Royal Coins via Daily Puzzles (+25) and Learn Chess (+50)!"
-                                } else {
-                                    "No rewarded video available right now. Please try again shortly."
-                                }
-                            )
+                        if (loadSettled.compareAndSet(false, true)) {
+                            mainHandler.post {
+                                onStatusMessage(
+                                    if (missingPlacement) {
+                                        "Rewarded video placement ($PLACEMENT_REWARDED) is not active for Unity Game ID $UNITY_ANDROID_GAME_ID yet. Earn Royal Coins via Daily Puzzles (+25) and Learn Chess (+50)!"
+                                    } else {
+                                        "No rewarded video available right now. Please try again shortly."
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             )
         }.onFailure { error ->
+            mainHandler.removeCallbacks(loadTimeoutRunnable)
             _state.update { it.copy(isLoadingRewarded = false) }
             Log.i(TAG, "Rewarded ad load unavailable: ${error.message}")
-            mainHandler.post {
-                onStatusMessage("Could not load rewarded ad. Please check your connection.")
+            if (loadSettled.compareAndSet(false, true)) {
+                mainHandler.post {
+                    onStatusMessage("Could not load rewarded ad. Please check your connection.")
+                }
             }
         }
     }

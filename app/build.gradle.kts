@@ -104,6 +104,19 @@ secrets {
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 
+// Ensure CI or local builds work seamlessly even if google-services.json was placed at repo root.
+run {
+  val rootGoogleServices = rootProject.file("google-services.json")
+  val appGoogleServices = file("google-services.json")
+  if (rootGoogleServices.exists()) {
+    val rootContent = rootGoogleServices.readText()
+    val appContent = if (appGoogleServices.exists()) appGoogleServices.readText() else null
+    if (appContent == null || appContent.trim() != rootContent.trim()) {
+      rootGoogleServices.copyTo(appGoogleServices, overwrite = true)
+    }
+  }
+}
+
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {

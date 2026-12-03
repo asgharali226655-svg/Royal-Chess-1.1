@@ -522,7 +522,7 @@ class BillingManager(
         val base = if (networkLikely) {
             "Google Play Store is not reachable right now. Ensure you are signed into Google Play with an active connection and try again."
         } else {
-            "Royal VIP plan ($productId) is temporarily unavailable or pending activation on Google Play. Please try again shortly."
+            "Royal VIP plan ($productId) is unavailable in this build. Subscriptions require Google Play Internal/Closed Testing or Production with active Play Console products."
         }
         return if (BuildConfig.DEBUG) {
             "$base (Debug tip: you can also test VIP perks with the preview switch below.)"

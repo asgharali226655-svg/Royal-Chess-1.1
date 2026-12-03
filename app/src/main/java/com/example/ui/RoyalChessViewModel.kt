@@ -86,6 +86,9 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
     val isCloudSyncConfigured: Boolean
         get() = FirebaseAvailability.isConfigured(getApplication())
 
+    private val _isCloudAuthSignedIn = MutableStateFlow(authRepository.currentCloudUid() != null)
+    val isCloudAuthSignedIn: StateFlow<Boolean> = _isCloudAuthSignedIn.asStateFlow()
+
     val billingState: StateFlow<BillingUiState> = billingManager.state
 
     private val _isSubmittingFeedback = MutableStateFlow(false)
@@ -114,7 +117,9 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
 
     fun refreshCloudProfile() {
         viewModelScope.launch {
-            if (authRepository.currentCloudUid() != null) {
+            val hasCloudUser = authRepository.currentCloudUid() != null
+            _isCloudAuthSignedIn.value = hasCloudUser
+            if (hasCloudUser) {
                 syncProfileAfterAuth()
             }
         }
@@ -436,6 +441,7 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
             _authError.value = null
             when (val result = authRepository.signIn(email, password)) {
                 is AuthResult.Success -> {
+                    _isCloudAuthSignedIn.value = authRepository.currentCloudUid() != null
                     syncProfileAfterAuth(forceAccountSync = true)
                     _isAuthBusy.value = false
                     onSuccess()
@@ -454,6 +460,7 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
             _authError.value = null
             when (val result = authRepository.createAccount(displayName, email, password)) {
                 is AuthResult.Success -> {
+                    _isCloudAuthSignedIn.value = authRepository.currentCloudUid() != null
                     syncProfileAfterAuth()
                     _isAuthBusy.value = false
                     onSuccess()
@@ -471,6 +478,7 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
             _isAuthBusy.value = true
             _authError.value = null
             authRepository.continueAsGuest()
+            _isCloudAuthSignedIn.value = false
             _isAuthBusy.value = false
             onSuccess()
         }
@@ -479,6 +487,7 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
     fun signOut(onSignedOut: () -> Unit) {
         viewModelScope.launch {
             authRepository.signOut()
+            _isCloudAuthSignedIn.value = false
             onSignedOut()
         }
     }
@@ -495,6 +504,7 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
                 )
             ) {
                 is AuthResult.Success -> {
+                    _isCloudAuthSignedIn.value = false
                     _isDeletingAccount.value = false
                     onDeleted()
                 }

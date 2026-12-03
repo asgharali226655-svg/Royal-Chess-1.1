@@ -10,6 +10,7 @@ import android.util.Base64
 import android.util.Log
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -165,13 +166,13 @@ class ProfileAvatarRepository(
         try {
             if (!FirebaseAvailability.isConfigured(context)) {
                 return@withContext AvatarUploadResult.Error(
-                    "Cloud Firestore is unavailable right now. Please try again later."
+                    "Cloud Firestore is unavailable in this build. Install the Firebase-configured APK and try again."
                 )
             }
             val uid = authRepository.currentCloudUid()
             if (uid.isNullOrBlank()) {
                 return@withContext AvatarUploadResult.Error(
-                    "Please sign in with a Royal Chess account to save your profile picture across devices."
+                    "Your session is currently local-only. Sign out and sign in again (or create an account) to save your profile picture to Cloud Firestore."
                 )
             }
 
@@ -189,6 +190,7 @@ class ProfileAvatarRepository(
 
             val db = FirebaseFirestore.getInstance()
             val avatarPatch = mapOf(
+                "uid" to uid,
                 "avatarBase64" to rawBase64,
                 "avatarUrl" to avatarDataUri,
                 "photoUrl" to avatarDataUri,
@@ -209,10 +211,21 @@ class ProfileAvatarRepository(
 
             AvatarUploadResult.Success(avatarDataUri = avatarDataUri)
         } catch (t: Throwable) {
-            Log.w(TAG, "Firestore Base64 profile photo save failed: ${t.message}")
-            AvatarUploadResult.Error(
-                "Could not save profile photo to Cloud Firestore. Check your internet connection and try again."
-            )
+            val firestoreEx = (t as? FirebaseFirestoreException) ?: (t.cause as? FirebaseFirestoreException)
+            Log.w(TAG, "Firestore Base64 profile photo save failed (code=${firestoreEx?.code}): ${t.message}")
+            val message = when (firestoreEx?.code) {
+                FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                    "Cloud Firestore permission denied. Verify Firestore security rules allow writing users/{uid}."
+                FirebaseFirestoreException.Code.UNAVAILABLE,
+                FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
+                    "Cloud Firestore is unreachable right now. Check your internet connection and try again."
+                FirebaseFirestoreException.Code.NOT_FOUND,
+                FirebaseFirestoreException.Code.FAILED_PRECONDITION ->
+                    "Cloud Firestore database is not enabled yet for this Firebase project."
+                else ->
+                    "Could not save profile photo to Cloud Firestore. Check your internet connection and try again."
+            }
+            AvatarUploadResult.Error(message)
         } finally {
             runCatching { if (tempCacheFile.exists()) tempCacheFile.delete() }
         }

@@ -161,6 +161,7 @@ fun RoyalChessApp(
     val globalMatchmakingState by viewModel.globalMatchmakingState.collectAsStateWithLifecycle()
     val billingState by viewModel.billingState.collectAsStateWithLifecycle()
     val isSubmittingFeedback by viewModel.isSubmittingFeedback.collectAsStateWithLifecycle()
+    val isCloudAuthSignedIn by viewModel.isCloudAuthSignedIn.collectAsStateWithLifecycle()
     val isCloudSyncConfigured = viewModel.isCloudSyncConfigured
 
     var showFriendRoomDialog by rememberSaveable { mutableStateOf(false) }
@@ -258,6 +259,7 @@ fun RoyalChessApp(
                         isDeletingAccount = isDeletingAccount,
                         accountActionError = accountActionError,
                         isCloudSyncConfigured = isCloudSyncConfigured,
+                        isCloudAuthSignedIn = isCloudAuthSignedIn,
                         leaderboardState = leaderboardState,
                         selectedLeaderboardDivision = selectedLeaderboardDivision,
                         globalMatchmakingState = globalMatchmakingState,
@@ -336,6 +338,7 @@ fun RoyalChessApp(
                         isDeletingAccount = isDeletingAccount,
                         accountActionError = accountActionError,
                         isCloudSyncConfigured = isCloudSyncConfigured,
+                        isCloudAuthSignedIn = isCloudAuthSignedIn,
                         leaderboardState = leaderboardState,
                         selectedLeaderboardDivision = selectedLeaderboardDivision,
                         globalMatchmakingState = globalMatchmakingState,
@@ -429,6 +432,7 @@ private fun RoyalChessNavHost(
     isDeletingAccount: Boolean,
     accountActionError: String?,
     isCloudSyncConfigured: Boolean,
+    isCloudAuthSignedIn: Boolean,
     leaderboardState: LeaderboardUiState,
     selectedLeaderboardDivision: String,
     globalMatchmakingState: GlobalMatchmakingUiState,
@@ -648,6 +652,7 @@ private fun RoyalChessNavHost(
             ProfileScreen(
                 preferences = preferences,
                 isCloudSyncConfigured = isCloudSyncConfigured,
+                isCloudAuthSignedIn = isCloudAuthSignedIn,
                 isAvatarUploading = isAvatarUploading,
                 avatarFeedback = avatarFeedback,
                 isDeletingAccount = isDeletingAccount,

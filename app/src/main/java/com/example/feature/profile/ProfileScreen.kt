@@ -95,6 +95,7 @@ import com.example.ui.theme.SkyBlue
 fun ProfileScreen(
     preferences: UserPreferences,
     isCloudSyncConfigured: Boolean = false,
+    isCloudAuthSignedIn: Boolean = isCloudSyncConfigured,
     isAvatarUploading: Boolean = false,
     avatarFeedback: String? = null,
     isDeletingAccount: Boolean = false,
@@ -400,7 +401,8 @@ fun ProfileScreen(
                         ProfilePreferenceRow(
                             "Backend Sync",
                             when {
-                                isCloudSyncConfigured && preferences.isLoggedIn -> "Firebase Cloud Active"
+                                isCloudSyncConfigured && isCloudAuthSignedIn -> "Firebase Cloud Active"
+                                isCloudSyncConfigured && preferences.isLoggedIn && !isCloudAuthSignedIn -> "Sign In Again for Cloud Sync"
                                 isCloudSyncConfigured -> "Firebase Ready (Sign In)"
                                 else -> "Local Fallback (DataStore)"
                             }
@@ -615,7 +617,7 @@ fun ProfileScreen(
     if (showDeleteAccountDialog) {
         DeleteAccountConfirmationDialog(
             isSignedInEmailAccount = preferences.isLoggedIn && preferences.authEmail.isNotBlank(),
-            isCloudSyncConfigured = isCloudSyncConfigured,
+            isCloudSyncConfigured = isCloudSyncConfigured && isCloudAuthSignedIn,
             isDeleting = isDeletingAccount,
             errorMessage = accountActionError,
             onConfirmDelete = { confirmPassword ->
