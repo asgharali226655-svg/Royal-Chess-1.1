@@ -42,6 +42,7 @@ import com.example.data.preferences.ThemeUnlockResult
 import com.example.data.preferences.UserPreferences
 import com.example.data.preferences.UserPreferencesRepository
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -56,6 +57,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Immutable
 data class GlobalMatchmakingUiState(
@@ -106,7 +108,11 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
 
     init {
         billingManager.connectAndSync()
-        // Hydrate photoBase64, ELO, and Royal Coins from Firestore on app startup for signed-in users
+        // Hydrate photoUrl, ELO, and Royal Coins from Firestore on app startup for signed-in users
+        refreshCloudProfile()
+    }
+
+    fun refreshCloudProfile() {
         viewModelScope.launch {
             if (authRepository.currentCloudUid() != null) {
                 syncProfileAfterAuth()
@@ -198,7 +204,6 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
                         friendRoomWatcherJob = viewModelScope.launch {
                             onlineMatchRepository.observePrivateRoomActivated(result.roomCode)
                                 .first { it }
-                            clearFriendRoomDialogState()
                             onFriendJoined(result.roomCode, PieceColor.WHITE, true)
                         }
                     }
@@ -234,8 +239,8 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     /**
-     * Global Online Matchmaking via Cloud Firestore with an 8-second automatic AI Bot fallback
-     * so players start playing immediately without waiting indefinitely.
+     * Global Online Matchmaking via Cloud Firestore with a 15-second countdown and automatic
+     * AI Bot fallback. Immediately cancels the 15-second timer the moment a real player joins.
      */
     fun startGlobalMatchmaking(
         onMatchReady: (roomCode: String, assignedColor: PieceColor, isPrivateRoom: Boolean) -> Unit
@@ -266,37 +271,46 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
                 return@launch
             }
 
-            // Step 2: Enqueue our ticket in Firestore and listen while counting down 15 seconds
+            // Step 2: Enqueue our ticket in Firestore and race a 15-second countdown against real-time match notifications
             val ticketId = onlineMatchRepository.enqueueGlobalTicket(prefs, timeControl)
             activeQueueTicketId = ticketId
 
-            var matchedHuman: GlobalMatchFound? = null
+            val humanMatchDeferred = CompletableDeferred<GlobalMatchFound>()
             val listenerJob = if (ticketId != null) {
                 launch {
-                    matchedHuman = onlineMatchRepository.observeGlobalQueueTicket(ticketId)
+                    val found = onlineMatchRepository.observeGlobalQueueTicket(ticketId)
                         .filterNotNull()
                         .first()
+                    humanMatchDeferred.complete(found)
                 }
             } else {
                 null
             }
 
-            for (sec in timeoutSec downTo 1) {
-                if (matchedHuman != null) break
-                _globalMatchmakingState.value = GlobalMatchmakingUiState(
-                    isSearching = true,
-                    remainingSeconds = sec,
-                    statusMessage = if (isCloud) {
-                        "Matching with players near ${prefs.localElo} ELO..."
-                    } else {
-                        "Finding an opponent near ${prefs.localElo} ELO..."
-                    }
-                )
-                delay(1_000L)
-                if (matchedHuman != null) break
+            val countdownJob = launch {
+                for (sec in timeoutSec downTo 1) {
+                    if (humanMatchDeferred.isCompleted) break
+                    _globalMatchmakingState.value = GlobalMatchmakingUiState(
+                        isSearching = true,
+                        remainingSeconds = sec,
+                        statusMessage = if (isCloud) {
+                            "Matching with players near ${prefs.localElo} ELO..."
+                        } else {
+                            "Finding an opponent near ${prefs.localElo} ELO..."
+                        }
+                    )
+                    delay(1_000L)
+                }
             }
 
+            val matchedHuman = withTimeoutOrNull(timeoutSec * 1_000L) {
+                humanMatchDeferred.await()
+            }
+
+            // Immediately stop both countdown and ticket listener once resolved
+            countdownJob.cancel()
             listenerJob?.cancel()
+
             val currentTicket = activeQueueTicketId
             activeQueueTicketId = null
             onlineMatchRepository.cancelGlobalQueueTicket(currentTicket)
@@ -357,14 +371,10 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
             _avatarFeedback.value = null
             when (val result = avatarRepository.uploadProfilePhotoFromCacheFile(tempCacheFile)) {
                 is AvatarUploadResult.Success -> {
-                    preferencesRepository.setAvatarUrl(result.avatarUrl)
+                    preferencesRepository.setAvatarUrl(result.avatarDataUri)
                     val updated = preferencesRepository.userPreferencesFlow.first()
                     cloudSyncRepository.pushUserProfileAndStanding(updated)
-                    _avatarFeedback.value = if (result.uploadedToCloud) {
-                        "Profile picture synced to Firebase"
-                    } else {
-                        "Profile picture updated locally"
-                    }
+                    _avatarFeedback.value = "Profile picture saved to Cloud Firestore"
                 }
                 is AvatarUploadResult.Error -> {
                     _avatarFeedback.value = result.message
@@ -426,7 +436,7 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
             _authError.value = null
             when (val result = authRepository.signIn(email, password)) {
                 is AuthResult.Success -> {
-                    syncProfileAfterAuth()
+                    syncProfileAfterAuth(forceAccountSync = true)
                     _isAuthBusy.value = false
                     onSuccess()
                 }
@@ -642,21 +652,25 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
     fun recordMatchResult(
         outcome: MatchOutcome,
         opponentElo: Int,
+        modeOverride: String? = null,
+        opponentLabelOverride: String? = null,
         onEloDeltaCalculated: (Int) -> Unit = {}
     ) {
         viewModelScope.launch {
             val delta = preferencesRepository.recordMatchResult(outcome, opponentElo)
             onEloDeltaCalculated(delta)
             val updated = preferencesRepository.userPreferencesFlow.first()
-            val opponentLabel = if (updated.offlineMode == OfflineOpponentMode.ENGINE) {
-                "Royal AI (${updated.aiDifficulty.label})"
-            } else {
-                "Online / Pass & Play"
-            }
+            val resolvedMode = modeOverride?.takeIf { it.isNotBlank() } ?: updated.offlineMode.id
+            val resolvedOpponentLabel = opponentLabelOverride?.takeIf { it.isNotBlank() }
+                ?: if (updated.offlineMode == OfflineOpponentMode.ENGINE) {
+                    "Royal AI (${updated.aiDifficulty.label})"
+                } else {
+                    "Pass & Play"
+                }
             cloudSyncRepository.recordMatchResult(
                 preferences = updated,
-                mode = updated.offlineMode.id,
-                opponentLabel = opponentLabel,
+                mode = resolvedMode,
+                opponentLabel = resolvedOpponentLabel,
                 opponentElo = opponentElo,
                 outcome = outcome,
                 eloDelta = delta
@@ -698,7 +712,7 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private suspend fun syncProfileAfterAuth() {
+    private suspend fun syncProfileAfterAuth(forceAccountSync: Boolean = false) {
         if (!cloudSyncRepository.isCloudFirestoreAvailable) return
         val remote = cloudSyncRepository.fetchUserProfile()
         if (remote != null) {
@@ -706,7 +720,7 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
                 displayName = remote.displayName,
                 regionCode = remote.regionCode,
                 avatarUrl = remote.avatarUrl,
-                photoBase64 = remote.photoBase64,
+                photoUrl = remote.resolvedPhotoUrl,
                 gamesPlayed = remote.gamesPlayed,
                 gamesWon = remote.gamesWon,
                 gamesDrawn = remote.gamesDrawn,
@@ -715,7 +729,8 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
                 puzzlesSolvedCount = remote.puzzlesSolvedCount,
                 puzzleStreak = remote.puzzleStreak,
                 royalCoins = remote.royalCoins,
-                isVip = remote.isVip
+                isVip = remote.isVip,
+                forceAccountSync = forceAccountSync
             )
         }
         val latest = preferencesRepository.userPreferencesFlow.first()

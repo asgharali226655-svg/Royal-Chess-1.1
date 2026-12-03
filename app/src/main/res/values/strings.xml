@@ -116,5 +116,5 @@
     <string name="settings_haptics">Haptic Feedback</string>
     <string name="settings_haptics_desc">Subtle tactile response on board interactions</string>
     <string name="settings_about_title">About ROYAL CHESS</string>
-    <string name="settings_about_body">Version 1.0 • Stage 1 Foundation. Built natively with Kotlin, Jetpack Compose, Material 3, and Jetpack DataStore.</string>
+    <string name="settings_about_body">Version 1.1 • Built natively with Kotlin, Jetpack Compose, Material 3, Firebase Auth &amp; Cloud Firestore, WebRTC Voice, Unity Ads, and Google Play Billing.</string>
 </resources>

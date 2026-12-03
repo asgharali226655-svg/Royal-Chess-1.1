@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.core.ads.UnityAdsManager
 import com.example.core.chess.engine.ChessRulesEngine
 import com.example.core.chess.engine.GameStatus
 import com.example.core.chess.engine.UciMoveCodec
@@ -8,8 +9,11 @@ import com.example.core.chess.model.PieceStyle
 import com.example.core.chess.model.PieceType
 import com.example.core.chess.model.Square
 import com.example.core.chess.model.ThemeTier
+import com.example.data.firebase.CloudUserProfile
 import com.example.data.firebase.OnlineMatchRepository
+import com.example.data.firebase.ProfileAvatarRepository
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -76,16 +80,44 @@ class OnlineMatchCodecTest {
     }
 
     @Test
-    fun realisticGlobalFallbackOpponentStaysCalibratedNearPlayerElo() {
-        val playerElo = 1350
+    fun realisticGlobalFallbackOpponentStaysCalibratedInTargetRange() {
         repeat(20) {
-            val opponent = OnlineMatchRepository.generateRealisticOpponent(playerElo)
+            val opponent = OnlineMatchRepository.generateRealisticOpponent()
             assertTrue("Opponent name must not be blank", opponent.displayName.isNotBlank())
+            assertEquals("Country code should be 2 chars", 2, opponent.countryCode.length)
             assertTrue(
-                "Opponent ELO ${opponent.elo} should be within +/-45 of $playerElo",
-                opponent.elo in (playerElo - 45)..(playerElo + 45)
+                "Opponent ELO ${opponent.elo} should be within 1150..1300",
+                opponent.elo in 1150..1300
             )
             assertEquals("", opponent.avatarUrl)
         }
+    }
+
+    @Test
+    fun avatarCodecAndCloudProfileNormalizeBase64AndHttpUrls() {
+        val rawB64 = "A".repeat(48)
+        val expectedDataUri = "data:image/jpeg;base64,$rawB64"
+
+        assertEquals(expectedDataUri, ProfileAvatarRepository.normalizeAvatarForCloud(rawB64))
+        assertEquals(expectedDataUri, ProfileAvatarRepository.normalizeAvatarForCloud(expectedDataUri))
+        assertEquals(rawB64, ProfileAvatarRepository.extractRawBase64(expectedDataUri))
+        assertTrue(ProfileAvatarRepository.isValidAvatarValue(expectedDataUri))
+        assertTrue(ProfileAvatarRepository.isValidAvatarValue("https://example.com/a.jpg"))
+        assertFalse(ProfileAvatarRepository.isValidAvatarValue("content://media/picker/123"))
+
+        val profileFromRawB64 = CloudUserProfile(avatarBase64 = rawB64)
+        assertEquals(expectedDataUri, profileFromRawB64.resolvedPhotoUrl)
+        val map = profileFromRawB64.toFirestoreMap()
+        assertEquals(rawB64, map["avatarBase64"])
+        assertEquals(expectedDataUri, map["avatarUrl"])
+    }
+
+    @Test
+    fun unityAdsAndMatchmakingConfigurationMatchRequirements() {
+        assertEquals("600484667", UnityAdsManager.UNITY_ANDROID_GAME_ID)
+        assertEquals("Interstitial_Android", UnityAdsManager.PLACEMENT_INTERSTITIAL)
+        assertEquals("Rewarded_Android", UnityAdsManager.PLACEMENT_REWARDED)
+        assertEquals(25, UnityAdsManager.REWARDED_COINS_AMOUNT)
+        assertEquals(15, OnlineMatchRepository.GLOBAL_MATCHMAKING_TIMEOUT_SECONDS)
     }
 }

@@ -2,6 +2,10 @@ package com.example.core.ads
 
 import android.app.Activity
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -12,6 +16,7 @@ import com.unity3d.ads.IUnityAdsShowListener
 import com.unity3d.ads.UnityAds
 import com.unity3d.ads.UnityAdsLoadOptions
 import com.unity3d.ads.UnityAdsShowOptions
+import com.unity3d.services.core.log.DeviceLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,27 +36,32 @@ data class UnityAdsUiState(
 /**
  * Native Android Unity Ads SDK manager for Royal Chess v1.1.
  *
- * - Android Game ID: "800484667"
+ * - Android Game ID: "600484667"
  * - Post-match Interstitial placement: "Interstitial_Android" (loaded lazily on demand and
  *   shown smoothly after Checkmate/Draw before returning to Home/Lobby; gracefully falls back
  *   to AdMob if Unity placement is unconfigured, and skipped if Royal VIP Pass is active).
- * - Rewarded Video placement: "Rewarded_Android" ("Watch Ad for +50 Royal Coins" in Shop & Profile,
- *   crediting +50 Royal Coins ONLY when `UnityAdsShowCompletionState.COMPLETED` is received).
+ * - Rewarded Video placement: "Rewarded_Android" ("Watch Ad for +25 Royal Coins" in Shop & Profile,
+ *   crediting +25 Royal Coins ONLY when `UnityAdsShowCompletionState.COMPLETED` is received).
  */
 object UnityAdsManager {
     private const val TAG = "RoyalChessUnityAds"
 
-    const val UNITY_ANDROID_GAME_ID = "800484667"
+    const val UNITY_ANDROID_GAME_ID = "600484667"
     const val PLACEMENT_INTERSTITIAL = "Interstitial_Android"
     const val PLACEMENT_REWARDED = "Rewarded_Android"
-    const val REWARDED_COINS_AMOUNT = 50
+    const val REWARDED_COINS_AMOUNT = 25
     private const val TEST_MODE = false
     private const val INTERSTITIAL_LOAD_TIMEOUT_MS = 1_600L
+    private const val PREFS_NAME = "royal_chess_unity_ads_cache"
+    private const val UNCONFIGURED_PLACEMENT_TTL_MS = 6L * 60L * 60L * 1000L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val initStarted = AtomicBoolean(false)
+    private val networkObserverRegistered = AtomicBoolean(false)
     private val unconfiguredPlacements = Collections.synchronizedSet(mutableSetOf<String>())
 
+    @Volatile
+    private var appContextRef: Context? = null
     @Volatile
     private var isVipAdFree: Boolean = false
     @Volatile
@@ -67,17 +77,23 @@ object UnityAdsManager {
     }
 
     fun initialize(context: Context) {
-        if (!initStarted.compareAndSet(false, true)) return
         val appContext = context.applicationContext
+        appContextRef = appContext
+        registerNetworkObserver(appContext)
+        if (!initStarted.compareAndSet(false, true)) return
         runCatching {
+            UnityAds.debugMode = false
             UnityAds.initialize(
                 appContext,
                 UNITY_ANDROID_GAME_ID,
                 TEST_MODE,
                 object : IUnityAdsInitializationListener {
                     override fun onInitializationComplete() {
+                        runCatching { DeviceLog.setLogLevel(0) }
                         Log.i(TAG, "Unity Ads initialized (Game ID $UNITY_ANDROID_GAME_ID)")
                         _state.update { it.copy(isInitialized = true) }
+                        preloadInterstitial()
+                        preloadRewarded()
                     }
 
                     override fun onInitializationFailed(
@@ -89,10 +105,48 @@ object UnityAdsManager {
                     }
                 }
             )
+            DeviceLog.setLogLevel(0)
         }.onFailure { error ->
             Log.w(TAG, "Unity Ads initialize threw: ${error.message}")
             initStarted.set(false)
         }
+    }
+
+    private fun registerNetworkObserver(appContext: Context) {
+        if (!networkObserverRegistered.compareAndSet(false, true)) return
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: run {
+            networkObserverRegistered.set(false)
+            return
+        }
+        runCatching {
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(req, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val ctx = appContextRef ?: return
+                    mainHandler.post {
+                        if (!UnityAds.isInitialized) {
+                            initStarted.set(false)
+                            initialize(ctx)
+                        } else {
+                            if (!isInterstitialLoaded) preloadInterstitial()
+                            if (!isRewardedLoaded) preloadRewarded()
+                        }
+                    }
+                }
+            })
+        }.onFailure {
+            networkObserverRegistered.set(false)
+        }
+    }
+
+    private fun isNetworkConnected(context: Context?): Boolean {
+        val ctx = context ?: appContextRef ?: return true
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     private fun isMissingPlacementError(
@@ -104,9 +158,39 @@ object UnityAdsManager {
         return lower.contains("no placement configured") || lower.contains("placement not found")
     }
 
+    private fun cacheKeyFor(placementId: String): String =
+        "unconfigured_${UNITY_ANDROID_GAME_ID}_$placementId"
+
+    private fun isPlacementKnownUnconfigured(context: Context?, placementId: String): Boolean {
+        if (unconfiguredPlacements.contains(placementId)) return true
+        val ctx = context ?: appContextRef ?: return false
+        val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val recordedAtMs = prefs.getLong(cacheKeyFor(placementId), 0L)
+        if (recordedAtMs <= 0L) return false
+        val ageMs = System.currentTimeMillis() - recordedAtMs
+        return if (ageMs in 0L until UNCONFIGURED_PLACEMENT_TTL_MS) {
+            unconfiguredPlacements.add(placementId)
+            true
+        } else {
+            prefs.edit().remove(cacheKeyFor(placementId)).apply()
+            false
+        }
+    }
+
+    private fun markPlacementUnconfigured(context: Context?, placementId: String) {
+        unconfiguredPlacements.add(placementId)
+        val ctx = context ?: appContextRef ?: return
+        runCatching {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(cacheKeyFor(placementId), System.currentTimeMillis())
+                .apply()
+        }
+    }
+
     fun preloadInterstitial() {
-        if (!UnityAds.isInitialized || isVipAdFree) return
-        if (unconfiguredPlacements.contains(PLACEMENT_INTERSTITIAL)) return
+        if (!UnityAds.isInitialized || isVipAdFree || !isNetworkConnected(null)) return
+        if (isPlacementKnownUnconfigured(null, PLACEMENT_INTERSTITIAL)) return
         runCatching {
             UnityAds.load(
                 PLACEMENT_INTERSTITIAL,
@@ -114,6 +198,7 @@ object UnityAdsManager {
                 object : IUnityAdsLoadListener {
                     override fun onUnityAdsAdLoaded(placementId: String?) {
                         isInterstitialLoaded = true
+                        unconfiguredPlacements.remove(PLACEMENT_INTERSTITIAL)
                         _state.update { it.copy(isInterstitialReady = true) }
                     }
 
@@ -124,10 +209,10 @@ object UnityAdsManager {
                     ) {
                         isInterstitialLoaded = false
                         _state.update { it.copy(isInterstitialReady = false) }
-                        if (isMissingPlacementError(error, message)) {
-                            unconfiguredPlacements.add(PLACEMENT_INTERSTITIAL)
+                        if (isMissingPlacementError(error, message) && isNetworkConnected(null)) {
+                            markPlacementUnconfigured(null, PLACEMENT_INTERSTITIAL)
                         }
-                        Log.d(TAG, "Interstitial failed to load ($error): $message")
+                        Log.i(TAG, "Interstitial unavailable ($error): $message")
                     }
                 }
             )
@@ -135,8 +220,8 @@ object UnityAdsManager {
     }
 
     fun preloadRewarded() {
-        if (!UnityAds.isInitialized) return
-        if (unconfiguredPlacements.contains(PLACEMENT_REWARDED)) return
+        if (!UnityAds.isInitialized || !isNetworkConnected(null)) return
+        if (isPlacementKnownUnconfigured(null, PLACEMENT_REWARDED)) return
         _state.update { it.copy(isLoadingRewarded = true) }
         runCatching {
             UnityAds.load(
@@ -145,6 +230,7 @@ object UnityAdsManager {
                 object : IUnityAdsLoadListener {
                     override fun onUnityAdsAdLoaded(placementId: String?) {
                         isRewardedLoaded = true
+                        unconfiguredPlacements.remove(PLACEMENT_REWARDED)
                         _state.update { it.copy(isRewardedReady = true, isLoadingRewarded = false) }
                     }
 
@@ -155,10 +241,10 @@ object UnityAdsManager {
                     ) {
                         isRewardedLoaded = false
                         _state.update { it.copy(isRewardedReady = false, isLoadingRewarded = false) }
-                        if (isMissingPlacementError(error, message)) {
-                            unconfiguredPlacements.add(PLACEMENT_REWARDED)
+                        if (isMissingPlacementError(error, message) && isNetworkConnected(null)) {
+                            markPlacementUnconfigured(null, PLACEMENT_REWARDED)
                         }
-                        Log.d(TAG, "Rewarded ad failed to load ($error): $message")
+                        Log.i(TAG, "Rewarded ad unavailable ($error): $message")
                     }
                 }
             )
@@ -196,7 +282,7 @@ object UnityAdsManager {
             return
         }
 
-        if (!UnityAds.isInitialized || unconfiguredPlacements.contains(PLACEMENT_INTERSTITIAL)) {
+        if (!UnityAds.isInitialized || isPlacementKnownUnconfigured(activity, PLACEMENT_INTERSTITIAL)) {
             if (!UnityAds.isInitialized) {
                 initialize(activity.applicationContext)
             }
@@ -205,7 +291,7 @@ object UnityAdsManager {
         }
 
         if (isInterstitialLoaded) {
-            presentLoadedInterstitial(activity, ::completeSafely)
+            presentLoadedInterstitial(activity, ::completeSafely, ::fallbackToAdMobOrComplete)
             return
         }
 
@@ -228,7 +314,11 @@ object UnityAdsManager {
                         isInterstitialLoaded = true
                         _state.update { it.copy(isInterstitialReady = true) }
                         if (loadResolved.compareAndSet(false, true)) {
-                            presentLoadedInterstitial(activity, ::completeSafely)
+                            presentLoadedInterstitial(
+                                activity,
+                                ::completeSafely,
+                                ::fallbackToAdMobOrComplete
+                            )
                         }
                     }
 
@@ -241,9 +331,9 @@ object UnityAdsManager {
                         isInterstitialLoaded = false
                         _state.update { it.copy(isInterstitialReady = false) }
                         if (isMissingPlacementError(error, message)) {
-                            unconfiguredPlacements.add(PLACEMENT_INTERSTITIAL)
+                            markPlacementUnconfigured(activity, PLACEMENT_INTERSTITIAL)
                         }
-                        Log.d(TAG, "Post-match interstitial load failed ($error): $message")
+                        Log.i(TAG, "Post-match interstitial unavailable ($error), using AdMob fallback.")
                         if (loadResolved.compareAndSet(false, true)) {
                             fallbackToAdMobOrComplete()
                         }
@@ -261,7 +351,8 @@ object UnityAdsManager {
 
     private fun presentLoadedInterstitial(
         activity: Activity,
-        completeSafely: () -> Unit
+        completeSafely: () -> Unit,
+        fallbackToAdMobOrComplete: () -> Unit
     ) {
         if (activity.isFinishing || activity.isDestroyed) {
             completeSafely()
@@ -285,7 +376,7 @@ object UnityAdsManager {
                         ) {
                             Log.w(TAG, "Interstitial show failure ($error): $message")
                             _state.update { it.copy(isShowingAd = false) }
-                            completeSafely()
+                            fallbackToAdMobOrComplete()
                         }
 
                         override fun onUnityAdsShowStart(placementId: String?) = Unit
@@ -305,7 +396,7 @@ object UnityAdsManager {
             }.onFailure { error ->
                 Log.w(TAG, "UnityAds.show interstitial threw: ${error.message}")
                 _state.update { it.copy(isShowingAd = false) }
-                completeSafely()
+                fallbackToAdMobOrComplete()
             }
         }
     }
@@ -324,14 +415,19 @@ object UnityAdsManager {
             return
         }
 
-        if (!UnityAds.isInitialized) {
-            initialize(activity.applicationContext)
-            onStatusMessage("Initializing Unity Ads... Please tap again in a moment.")
+        if (!isNetworkConnected(activity)) {
+            onStatusMessage("No internet connection. Connect to Wi-Fi or mobile data to watch a rewarded ad.")
             return
         }
 
-        if (unconfiguredPlacements.contains(PLACEMENT_REWARDED)) {
-            onStatusMessage("Rewarded ad placement '$PLACEMENT_REWARDED' is not configured yet in Unity Ads Dashboard.")
+        if (!UnityAds.isInitialized) {
+            initStarted.set(false)
+            initialize(activity.applicationContext)
+            onStatusMessage("Preparing ad service... Please tap again in a moment.")
+            return
+        }
+
+        if (_state.value.isLoadingRewarded || _state.value.isShowingAd) {
             return
         }
 
@@ -340,7 +436,13 @@ object UnityAdsManager {
             return
         }
 
-        // Load on-demand right now and show immediately if ready
+        if (isPlacementKnownUnconfigured(activity, PLACEMENT_REWARDED)) {
+            onStatusMessage(
+                "Rewarded video placement ($PLACEMENT_REWARDED) is not active for Unity Game ID $UNITY_ANDROID_GAME_ID yet. Earn Royal Coins via Daily Puzzles (+25) and Learn Chess (+50)!"
+            )
+            return
+        }
+
         _state.update { it.copy(isLoadingRewarded = true) }
         onStatusMessage("Loading rewarded ad...")
         runCatching {
@@ -362,25 +464,25 @@ object UnityAdsManager {
                         isRewardedLoaded = false
                         _state.update { it.copy(isRewardedReady = false, isLoadingRewarded = false) }
                         val missingPlacement = isMissingPlacementError(error, message)
-                        if (missingPlacement) {
-                            unconfiguredPlacements.add(PLACEMENT_REWARDED)
+                        if (missingPlacement && isNetworkConnected(activity)) {
+                            markPlacementUnconfigured(activity, PLACEMENT_REWARDED)
                         }
-                        Log.w(TAG, "Rewarded ad on-demand load failed ($error): $message")
+                        Log.i(TAG, "Rewarded ad unavailable ($error): $message")
                         mainHandler.post {
-                            if (missingPlacement) {
-                                onStatusMessage(
-                                    "Rewarded ad placement '$PLACEMENT_REWARDED' is not active in Unity Ads Dashboard for Game ID $UNITY_ANDROID_GAME_ID."
-                                )
-                            } else {
-                                onStatusMessage("No rewarded ad available right now. Please try again shortly.")
-                            }
+                            onStatusMessage(
+                                if (missingPlacement) {
+                                    "Rewarded video placement ($PLACEMENT_REWARDED) is not active for Unity Game ID $UNITY_ANDROID_GAME_ID yet. Earn Royal Coins via Daily Puzzles (+25) and Learn Chess (+50)!"
+                                } else {
+                                    "No rewarded video available right now. Please try again shortly."
+                                }
+                            )
                         }
                     }
                 }
             )
         }.onFailure { error ->
             _state.update { it.copy(isLoadingRewarded = false) }
-            Log.w(TAG, "Rewarded ad load threw: ${error.message}")
+            Log.i(TAG, "Rewarded ad load unavailable: ${error.message}")
             mainHandler.post {
                 onStatusMessage("Could not load rewarded ad. Please check your connection.")
             }

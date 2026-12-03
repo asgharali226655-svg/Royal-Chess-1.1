@@ -15,8 +15,9 @@ data class CloudUserProfile(
     val displayName: String = "Royal Player",
     val email: String = "",
     val regionCode: String = "INTL",
+    val avatarBase64: String = "",
+    val photoUrl: String = "",
     val avatarUrl: String = "",
-    val photoBase64: String = "",
     val gamesPlayed: Int = 0,
     val gamesWon: Int = 0,
     val gamesDrawn: Int = 0,
@@ -28,12 +29,22 @@ data class CloudUserProfile(
     val royalCoins: Int = 50,
     val isVip: Boolean = false
 ) {
+    val resolvedPhotoUrl: String
+        get() = ProfileAvatarRepository.normalizeAvatarForCloud(avatarUrl, photoUrl, avatarBase64)
+
     fun toFirestoreMap(): Map<String, Any> = buildMap {
         put("displayName", displayName)
         put("email", email)
         put("regionCode", regionCode)
-        if (avatarUrl.isNotBlank()) put("avatarUrl", avatarUrl)
-        if (photoBase64.isNotBlank()) put("photoBase64", photoBase64)
+        val cloudPhoto = resolvedPhotoUrl
+        if (cloudPhoto.isNotBlank()) {
+            put("avatarUrl", cloudPhoto)
+            put("photoUrl", cloudPhoto)
+            val rawBase64 = ProfileAvatarRepository.extractRawBase64(cloudPhoto)
+            if (rawBase64.isNotBlank()) {
+                put("avatarBase64", rawBase64)
+            }
+        }
         put("gamesPlayed", gamesPlayed)
         put("gamesWon", gamesWon)
         put("gamesDrawn", gamesDrawn)

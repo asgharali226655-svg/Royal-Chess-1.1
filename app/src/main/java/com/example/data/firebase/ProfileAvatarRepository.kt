@@ -19,20 +19,18 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 
 sealed interface AvatarUploadResult {
-    data class Success(
-        val avatarUrl: String,
-        val photoBase64: String,
-        val uploadedToCloud: Boolean
-    ) : AvatarUploadResult
+    data class Success(val avatarDataUri: String) : AvatarUploadResult
     data class Error(val message: String) : AvatarUploadResult
 }
 
 /**
- * Handles crash-proof profile picture reading (copying ContentResolver stream immediately
- * before switching dispatchers so temporary Photo Picker URI grants never expire),
- * resizing & center-cropping to exact 150x150 JPEG encoded as Base64 strictly under 50KB,
- * and persisting directly in the user's Cloud Firestore document (`users/{uid}.photoBase64`)
- * so profile pictures permanently survive logouts and sync across devices.
+ * Handles permanent cloud profile pictures stored directly in Cloud Firestore (no Firebase Storage
+ * or Blaze billing plan required):
+ * 1. Immediately copies Photo Picker URI into an app cache file before temporary grants expire.
+ * 2. Center-crops and scales to 200x200 JPEG, stepping down compression quality so the Base64
+ *    string stays compact (~15-60 KB, well under Firestore's 1 MiB document limit).
+ * 3. Saves `avatarBase64` and `avatarUrl` (`data:image/jpeg;base64,...`) to `users/{uid}` and
+ *    `leaderboard/{uid}` in Cloud Firestore.
  */
 class ProfileAvatarRepository(
     private val context: Context,
@@ -40,35 +38,81 @@ class ProfileAvatarRepository(
 ) {
     companion object {
         private const val TAG = "RoyalChessAvatarRepo"
-        private const val AVATAR_TARGET_SIZE_PX = 150
-        private const val MAX_BASE64_CHARS = 49_500 // Strictly under 50KB
+        private const val AVATAR_TARGET_SIZE_PX = 200
+        private const val FALLBACK_SMALL_SIZE_PX = 160
+        private const val MAX_RAW_JPEG_BYTES = 45 * 1024 // ~60 KB Base64, safely << 1 MiB Firestore limit
+        private const val MAX_AVATAR_CHAR_LENGTH = 150_000
+        private val COMPRESSION_QUALITIES = intArrayOf(75, 62, 50, 40, 30)
         private const val DATA_URI_PREFIX = "data:image/jpeg;base64,"
-        private const val LOCAL_AVATAR_DIR = "avatars"
 
-        fun toDataUri(photoBase64: String): String {
-            val trimmed = photoBase64.trim()
-            if (trimmed.isBlank()) return ""
-            return if (trimmed.startsWith("data:image/")) trimmed else "$DATA_URI_PREFIX$trimmed"
+        /**
+         * Returns true if [value] is an HTTP(S) URL or a valid compact Base64 data URI.
+         */
+        fun isValidAvatarValue(value: String): Boolean {
+            val trimmed = value.trim()
+            if (trimmed.isBlank()) return false
+            return trimmed.startsWith("http://") ||
+                trimmed.startsWith("https://") ||
+                (trimmed.startsWith("data:image/") && trimmed.contains(";base64,"))
         }
 
-        fun extractBase64(avatarValue: String): String {
-            val trimmed = avatarValue.trim()
-            if (trimmed.isBlank()) return ""
-            return when {
-                trimmed.startsWith("data:image/") -> trimmed.substringAfter("base64,", "")
-                trimmed.startsWith("http://") || trimmed.startsWith("https://") ||
-                    trimmed.startsWith("file://") || trimmed.startsWith("content://") -> ""
-                trimmed.length >= 64 -> trimmed
-                else -> ""
+        /**
+         * Normalizes any stored avatar field (`avatarBase64`, `avatarUrl`, `photoUrl`) into a
+         * uniform `data:image/jpeg;base64,...` data URI or `https://...` URL for UI/sync.
+         */
+        fun normalizeAvatarForCloud(vararg candidates: String?): String {
+            for (rawCandidate in candidates) {
+                val value = rawCandidate?.trim().orEmpty()
+                if (value.isBlank()) continue
+                if (value.startsWith("http://") || value.startsWith("https://")) {
+                    return value
+                }
+                if (value.startsWith("data:image/") && value.contains(";base64,")) {
+                    if (value.length <= MAX_AVATAR_CHAR_LENGTH) {
+                        return value
+                    }
+                    continue
+                }
+                // Treat raw Base64 strings from `avatarBase64` cleanly
+                val sanitized = value.replace("\\s".toRegex(), "")
+                if (sanitized.length in 32..MAX_AVATAR_CHAR_LENGTH) {
+                    return "$DATA_URI_PREFIX$sanitized"
+                }
             }
+            return ""
         }
 
-        fun decodeBase64ToBytes(avatarValue: String): ByteArray? {
-            val raw = extractBase64(avatarValue)
-            if (raw.isBlank()) return null
+        /**
+         * Extracts the raw Base64 payload from a `data:image/...;base64,...` URI (or returns raw Base64).
+         */
+        fun extractRawBase64(avatarValue: String): String {
+            val trimmed = avatarValue.trim()
+            if (trimmed.isBlank() || trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                return ""
+            }
+            val payload = if (trimmed.contains(";base64,")) {
+                trimmed.substringAfter(";base64,")
+            } else {
+                trimmed
+            }
+            return payload.replace("\\s".toRegex(), "")
+        }
+
+        /**
+         * Decodes a `data:image/...;base64,...` URI or raw Base64 string into raw JPEG/PNG bytes
+         * for Coil image rendering. Returns null for HTTP URLs, blanks, or invalid Base64.
+         */
+        fun decodeBase64Bytes(avatarValue: String): ByteArray? {
+            val trimmed = avatarValue.trim()
+            if (trimmed.isBlank() || trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                return null
+            }
+            val rawPayload = extractRawBase64(trimmed)
+            if (rawPayload.isBlank()) return null
             return try {
-                Base64.decode(raw, Base64.DEFAULT)
-            } catch (_: Throwable) {
+                val decoded = Base64.decode(rawPayload, Base64.DEFAULT)
+                if (decoded.isNotEmpty()) decoded else null
+            } catch (_: IllegalArgumentException) {
                 null
             }
         }
@@ -111,110 +155,86 @@ class ProfileAvatarRepository(
         }
     }
 
-    /**
-     * Copies the URI immediately on the calling context before hopping to [Dispatchers.IO].
-     */
     suspend fun uploadProfilePhoto(sourceUri: Uri): AvatarUploadResult {
         val tempFile = copyUriToTempCacheFile(context, sourceUri)
             ?: return AvatarUploadResult.Error("Could not read the selected image. Please choose another photo.")
         return uploadProfilePhotoFromCacheFile(tempFile)
     }
 
-    /**
-     * Decodes a pre-copied cache file off the main thread, crops & resizes to 150x150 JPEG,
-     * encodes to Base64 (< 50KB), and saves directly inside Firebase Firestore `users/{uid}.photoBase64`
-     * and `leaderboard/{uid}.photoBase64`.
-     */
     suspend fun uploadProfilePhotoFromCacheFile(tempCacheFile: File): AvatarUploadResult = withContext(Dispatchers.IO) {
         try {
-            val base64String = decodeResizeAndEncodeBase64(tempCacheFile)
-                ?: return@withContext AvatarUploadResult.Error("Could not decode the selected image. Please try a JPG or PNG photo.")
-
-            val dataUri = toDataUri(base64String)
+            if (!FirebaseAvailability.isConfigured(context)) {
+                return@withContext AvatarUploadResult.Error(
+                    "Cloud Firestore is unavailable right now. Please try again later."
+                )
+            }
             val uid = authRepository.currentCloudUid()
-
-            if (!FirebaseAvailability.isConfigured(context) || uid.isNullOrBlank()) {
-                return@withContext AvatarUploadResult.Success(
-                    avatarUrl = dataUri,
-                    photoBase64 = base64String,
-                    uploadedToCloud = false
+            if (uid.isNullOrBlank()) {
+                return@withContext AvatarUploadResult.Error(
+                    "Please sign in with a Royal Chess account to save your profile picture across devices."
                 )
             }
 
-            return@withContext try {
-                val db = FirebaseFirestore.getInstance()
-                val avatarPatch = mapOf(
-                    "photoBase64" to base64String,
-                    "avatarUrl" to dataUri,
-                    "updatedAt" to FieldValue.serverTimestamp()
+            val jpegBytes = decodeResizeToCompactJpegBytes(tempCacheFile)
+                ?: return@withContext AvatarUploadResult.Error(
+                    "Could not process the selected image. Please try a JPG or PNG photo."
                 )
-                db.collection("users")
+
+            val rawBase64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+            if (rawBase64.isBlank()) {
+                return@withContext AvatarUploadResult.Error("Could not encode profile picture. Please try again.")
+            }
+
+            val avatarDataUri = "$DATA_URI_PREFIX$rawBase64"
+
+            val db = FirebaseFirestore.getInstance()
+            val avatarPatch = mapOf(
+                "avatarBase64" to rawBase64,
+                "avatarUrl" to avatarDataUri,
+                "photoUrl" to avatarDataUri,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            db.collection("users")
+                .document(uid)
+                .set(avatarPatch, SetOptions.merge())
+                .awaitResult()
+
+            runCatching {
+                db.collection("leaderboard")
                     .document(uid)
                     .set(avatarPatch, SetOptions.merge())
                     .awaitResult()
-
-                runCatching {
-                    db.collection("leaderboard")
-                        .document(uid)
-                        .set(
-                            mapOf(
-                                "photoBase64" to base64String,
-                                "avatarUrl" to dataUri,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            ),
-                            SetOptions.merge()
-                        )
-                        .awaitResult()
-                }
-
-                AvatarUploadResult.Success(
-                    avatarUrl = dataUri,
-                    photoBase64 = base64String,
-                    uploadedToCloud = true
-                )
-            } catch (t: Throwable) {
-                Log.w(TAG, "Firestore photoBase64 sync failed, keeping local Base64 copy: ${t.message}")
-                AvatarUploadResult.Success(
-                    avatarUrl = dataUri,
-                    photoBase64 = base64String,
-                    uploadedToCloud = false
-                )
             }
+
+            AvatarUploadResult.Success(avatarDataUri = avatarDataUri)
         } catch (t: Throwable) {
-            Log.w(TAG, "Avatar processing failed: ${t.message}")
-            AvatarUploadResult.Error("Failed to update profile picture. Please try again.")
+            Log.w(TAG, "Firestore Base64 profile photo save failed: ${t.message}")
+            AvatarUploadResult.Error(
+                "Could not save profile photo to Cloud Firestore. Check your internet connection and try again."
+            )
         } finally {
             runCatching { if (tempCacheFile.exists()) tempCacheFile.delete() }
         }
     }
 
     suspend fun deleteAvatar(uid: String?) = withContext(Dispatchers.IO) {
+        if (!FirebaseAvailability.isConfigured(context) || uid.isNullOrBlank()) return@withContext
         runCatching {
-            val dir = File(context.filesDir, LOCAL_AVATAR_DIR)
-            if (dir.exists()) {
-                dir.listFiles()?.forEach { it.delete() }
-            }
-        }
-        if (FirebaseAvailability.isConfigured(context) && !uid.isNullOrBlank()) {
-            runCatching {
-                val db = FirebaseFirestore.getInstance()
-                val clearPatch = mapOf(
-                    "photoBase64" to "",
-                    "avatarUrl" to ""
-                )
-                db.collection("users").document(uid).set(clearPatch, SetOptions.merge()).awaitResult()
-                db.collection("leaderboard").document(uid).set(clearPatch, SetOptions.merge()).awaitResult()
-            }.onFailure { error ->
-                Log.d(TAG, "Firestore avatar clear skipped: ${error.message}")
-            }
+            val db = FirebaseFirestore.getInstance()
+            val clearPatch = mapOf(
+                "avatarBase64" to "",
+                "avatarUrl" to "",
+                "photoUrl" to ""
+            )
+            db.collection("users").document(uid).set(clearPatch, SetOptions.merge()).awaitResult()
+            db.collection("leaderboard").document(uid).set(clearPatch, SetOptions.merge()).awaitResult()
+        }.onFailure { error ->
+            Log.d(TAG, "Firestore avatar clear skipped: ${error.message}")
         }
     }
 
-    /**
-     * Center-crops and scales any picked image to 150x150 JPEG and iteratively compresses
-     * until the resulting Base64 string is guaranteed strictly under 50KB.
-     */
-    internal fun decodeResizeAndEncodeBase64(file: File): String? {
+    private fun decodeResizeToCompactJpegBytes(file: File): ByteArray? {
         if (!file.exists() || file.length() <= 0L) return null
 
         val decodedBitmap = decodeWithImageDecoder(file) ?: decodeWithBitmapFactory(file) ?: return null
@@ -227,7 +247,7 @@ class ProfileAvatarRepository(
             val cropped = Bitmap.createBitmap(decodedBitmap, xOffset, yOffset, squareSize, squareSize)
             if (cropped !== decodedBitmap) decodedBitmap.recycle()
 
-            val scaled = if (cropped.width != AVATAR_TARGET_SIZE_PX || cropped.height != AVATAR_TARGET_SIZE_PX) {
+            val scaled200 = if (cropped.width != AVATAR_TARGET_SIZE_PX || cropped.height != AVATAR_TARGET_SIZE_PX) {
                 Bitmap.createScaledBitmap(
                     cropped,
                     AVATAR_TARGET_SIZE_PX,
@@ -240,23 +260,38 @@ class ProfileAvatarRepository(
                 cropped
             }
 
-            var encoded: String? = null
-            val qualitySteps = intArrayOf(82, 72, 62, 52, 42, 32, 24)
-            for (quality in qualitySteps) {
-                val output = ByteArrayOutputStream()
-                val ok = scaled.compress(Bitmap.CompressFormat.JPEG, quality, output)
-                if (!ok || output.size() == 0) continue
-                val candidate = Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
-                encoded = candidate
-                if (candidate.length <= MAX_BASE64_CHARS) {
-                    break
+            val output = ByteArrayOutputStream()
+            var bestBytes: ByteArray? = null
+
+            for (quality in COMPRESSION_QUALITIES) {
+                output.reset()
+                if (scaled200.compress(Bitmap.CompressFormat.JPEG, quality, output)) {
+                    val candidate = output.toByteArray()
+                    bestBytes = candidate
+                    if (candidate.size <= MAX_RAW_JPEG_BYTES) {
+                        scaled200.recycle()
+                        return candidate
+                    }
                 }
             }
-            scaled.recycle()
 
-            encoded?.takeIf { it.isNotBlank() && it.length <= MAX_BASE64_CHARS }
+            // Extra downscale guard for very noisy images so Firestore document stays well under 1 MiB
+            val scaledSmall = Bitmap.createScaledBitmap(
+                scaled200,
+                FALLBACK_SMALL_SIZE_PX,
+                FALLBACK_SMALL_SIZE_PX,
+                true
+            )
+            scaled200.recycle()
+            output.reset()
+            if (scaledSmall.compress(Bitmap.CompressFormat.JPEG, 45, output)) {
+                val compact = output.toByteArray()
+                if (compact.isNotEmpty()) bestBytes = compact
+            }
+            scaledSmall.recycle()
+            bestBytes?.takeIf { it.isNotEmpty() }
         } catch (t: Throwable) {
-            Log.w(TAG, "Bitmap 150x150 crop/Base64 encode error: ${t.message}")
+            Log.w(TAG, "Bitmap crop/JPEG compression failed: ${t.message}")
             runCatching { if (!decodedBitmap.isRecycled) decodedBitmap.recycle() }
             null
         }

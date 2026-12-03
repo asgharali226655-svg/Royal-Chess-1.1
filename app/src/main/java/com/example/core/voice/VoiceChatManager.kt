@@ -2,8 +2,11 @@ package com.example.core.voice
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.util.Log
 import androidx.compose.runtime.Immutable
@@ -22,6 +25,7 @@ import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
+import org.webrtc.Logging
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
@@ -119,9 +123,14 @@ class VoiceChatManager(context: Context) {
                             .createInitializationOptions()
                         PeerConnectionFactory.initialize(initOptions)
                     }
+                    runCatching {
+                        Logging.enableLogToDebugOutput(Logging.Severity.LS_NONE)
+                    }
+                    val useHwAec = runCatching { AcousticEchoCanceler.isAvailable() }.getOrDefault(false)
+                    val useHwNs = runCatching { NoiseSuppressor.isAvailable() }.getOrDefault(false)
                     val adm = JavaAudioDeviceModule.builder(appContext)
-                        .setUseHardwareAcousticEchoCanceler(true)
-                        .setUseHardwareNoiseSuppressor(true)
+                        .setUseHardwareAcousticEchoCanceler(useHwAec)
+                        .setUseHardwareNoiseSuppressor(useHwNs)
                         .createAudioDeviceModule()
                     val factory = PeerConnectionFactory.builder()
                         .setAudioDeviceModule(adm)
@@ -136,11 +145,30 @@ class VoiceChatManager(context: Context) {
             }
         }
 
+        private fun applySpeakerRouting(am: AudioManager?, speakerOn: Boolean) {
+            if (am == null) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (speakerOn) {
+                    val speakerDevice = am.availableCommunicationDevices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    }
+                    if (speakerDevice != null) {
+                        am.setCommunicationDevice(speakerDevice)
+                    }
+                } else {
+                    am.clearCommunicationDevice()
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = speakerOn
+            }
+        }
+
         fun destroyEngineOnAppExit(context: Context) {
             synchronized(factoryLock) {
                 runCatching {
                     val am = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                    am?.isSpeakerphoneOn = false
+                    applySpeakerRouting(am, false)
                     am?.mode = AudioManager.MODE_NORMAL
                 }
                 runCatching { sharedFactory?.dispose() }
@@ -341,7 +369,7 @@ class VoiceChatManager(context: Context) {
         executor.execute {
             runCatching {
                 audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
-                audioManager?.isSpeakerphoneOn = nextSpeaker
+                applySpeakerRouting(audioManager, nextSpeaker)
             }
         }
     }
@@ -490,16 +518,16 @@ class VoiceChatManager(context: Context) {
                                 mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
                             }
                             pc.createAnswer(object : SimpleSdpObserver() {
-                                override fun onCreateSuccess(answerSdp: SessionDescription?) {
-                                    if (answerSdp == null || token != activeSessionToken) return
+                                override fun onCreateSuccess(sdp: SessionDescription?) {
+                                    if (sdp == null || token != activeSessionToken) return
                                     executor.execute {
                                         if (token != activeSessionToken) return@execute
                                         pc.setLocalDescription(object : SimpleSdpObserver() {
                                             override fun onSetSuccess() {
                                                 val answerPayload = mapOf(
                                                     "answer" to mapOf(
-                                                        "type" to answerSdp.type.canonicalForm(),
-                                                        "sdp" to answerSdp.description
+                                                        "type" to sdp.type.canonicalForm(),
+                                                        "sdp" to sdp.description
                                                     ),
                                                     "calleeUid" to activeUserId,
                                                     "updatedAt" to FieldValue.serverTimestamp()
@@ -509,7 +537,7 @@ class VoiceChatManager(context: Context) {
                                                         Log.w(TAG, "Failed to publish WebRTC answer: ${e.message}")
                                                     }
                                             }
-                                        }, answerSdp)
+                                        }, sdp)
                                     }
                                 }
                             }, answerConstraints)
@@ -703,7 +731,7 @@ class VoiceChatManager(context: Context) {
         val am = audioManager ?: return
         runCatching {
             am.mode = AudioManager.MODE_IN_COMMUNICATION
-            am.isSpeakerphoneOn = speakerOn
+            applySpeakerRouting(am, speakerOn)
             if (!hasAudioFocus) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     val attrs = AudioAttributes.Builder()
@@ -742,7 +770,7 @@ class VoiceChatManager(context: Context) {
                 hasAudioFocus = false
                 audioFocusRequest = null
             }
-            am.isSpeakerphoneOn = false
+            applySpeakerRouting(am, false)
             am.mode = AudioManager.MODE_NORMAL
         }
     }

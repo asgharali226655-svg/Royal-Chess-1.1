@@ -67,6 +67,7 @@ class UserPreferencesRepository(context: Context) {
         val IS_LOGGED_IN = booleanPreferencesKey("is_logged_in")
         val IS_GUEST = booleanPreferencesKey("is_guest")
         val AUTH_EMAIL = stringPreferencesKey("auth_email")
+        val LAST_CLOUD_UID = stringPreferencesKey("last_cloud_uid")
         val REGISTERED_EMAIL = stringPreferencesKey("registered_email")
         val REGISTERED_NAME = stringPreferencesKey("registered_name")
         val PASSWORD_HASH = stringPreferencesKey("password_hash")
@@ -140,7 +141,9 @@ class UserPreferencesRepository(context: Context) {
                 registeredEmail = prefs[Keys.REGISTERED_EMAIL] ?: "",
                 displayName = prefs[Keys.DISPLAY_NAME]?.takeIf { it.isNotBlank() } ?: "Royal Player",
                 regionCode = prefs[Keys.REGION_CODE]?.takeIf { it.isNotBlank() } ?: "INTL",
-                avatarUrl = prefs[Keys.AVATAR_URL] ?: "",
+                avatarUrl = prefs[Keys.AVATAR_URL]?.takeIf {
+                    com.example.data.firebase.ProfileAvatarRepository.isValidAvatarValue(it)
+                } ?: "",
                 boardTheme = resolvedBoard,
                 pieceStyle = resolvedPiece,
                 showCoordinates = prefs[Keys.SHOW_COORDINATES] ?: true,
@@ -187,6 +190,10 @@ class UserPreferencesRepository(context: Context) {
         val hash = PasswordHasher.hashPassword(password, salt)
 
         dataStore.edit { prefs ->
+            val previousEmail = prefs[Keys.REGISTERED_EMAIL].orEmpty()
+            if (previousEmail.isNotBlank() && previousEmail != cleanEmail) {
+                resetAccountScopedPrefs(prefs)
+            }
             prefs[Keys.REGISTERED_EMAIL] = cleanEmail
             prefs[Keys.REGISTERED_NAME] = cleanName
             prefs[Keys.PASSWORD_SALT] = salt
@@ -234,10 +241,21 @@ class UserPreferencesRepository(context: Context) {
         return AuthResult.Success
     }
 
-    suspend fun syncAuthenticatedCloudSession(displayName: String, email: String) {
+    suspend fun syncAuthenticatedCloudSession(uid: String, displayName: String, email: String) {
+        val cleanUid = uid.trim()
         val cleanName = displayName.trim().take(24).ifBlank { "Royal Player" }
         val cleanEmail = email.trim().lowercase()
         dataStore.edit { prefs ->
+            val previousUid = prefs[Keys.LAST_CLOUD_UID].orEmpty()
+            val previousEmail = prefs[Keys.REGISTERED_EMAIL].orEmpty()
+            val switchingAccount = (previousUid.isNotBlank() && cleanUid.isNotBlank() && previousUid != cleanUid) ||
+                (previousUid.isBlank() && previousEmail.isNotBlank() && cleanEmail.isNotBlank() && previousEmail != cleanEmail)
+            if (switchingAccount) {
+                resetAccountScopedPrefs(prefs)
+            }
+            if (cleanUid.isNotBlank()) {
+                prefs[Keys.LAST_CLOUD_UID] = cleanUid
+            }
             prefs[Keys.REGISTERED_EMAIL] = cleanEmail
             prefs[Keys.REGISTERED_NAME] = cleanName
             prefs[Keys.AUTH_EMAIL] = cleanEmail
@@ -252,7 +270,7 @@ class UserPreferencesRepository(context: Context) {
         displayName: String,
         regionCode: String,
         avatarUrl: String,
-        photoBase64: String = "",
+        photoUrl: String = "",
         gamesPlayed: Int,
         gamesWon: Int,
         gamesDrawn: Int,
@@ -261,19 +279,23 @@ class UserPreferencesRepository(context: Context) {
         puzzlesSolvedCount: Int,
         puzzleStreak: Int,
         royalCoins: Int = UserPreferences.DEFAULT_WELCOME_COINS,
-        isVip: Boolean = false
+        isVip: Boolean = false,
+        forceAccountSync: Boolean = false
     ) {
-        val resolvedAvatar = if (photoBase64.isNotBlank()) {
-            com.example.data.firebase.ProfileAvatarRepository.toDataUri(photoBase64)
-        } else {
+        val resolvedAvatar = com.example.data.firebase.ProfileAvatarRepository.normalizeAvatarForCloud(
+            photoUrl,
             avatarUrl
-        }
+        )
         dataStore.edit { prefs ->
             if (displayName.isNotBlank()) prefs[Keys.DISPLAY_NAME] = displayName.take(24)
             if (regionCode.isNotBlank()) prefs[Keys.REGION_CODE] = regionCode.uppercase().take(4)
-            if (resolvedAvatar.isNotBlank()) prefs[Keys.AVATAR_URL] = resolvedAvatar
+            if (resolvedAvatar.isNotBlank()) {
+                prefs[Keys.AVATAR_URL] = resolvedAvatar
+            } else if (forceAccountSync) {
+                prefs.remove(Keys.AVATAR_URL)
+            }
             val localPlayed = prefs[Keys.GAMES_PLAYED] ?: 0
-            if (gamesPlayed >= localPlayed) {
+            if (forceAccountSync || gamesPlayed >= localPlayed) {
                 prefs[Keys.GAMES_PLAYED] = gamesPlayed
                 prefs[Keys.GAMES_WON] = gamesWon
                 prefs[Keys.GAMES_DRAWN] = gamesDrawn
@@ -281,21 +303,24 @@ class UserPreferencesRepository(context: Context) {
                 prefs[Keys.LOCAL_ELO] = elo.coerceIn(600, 2800)
             }
             val localPuzzles = prefs[Keys.PUZZLES_SOLVED] ?: 0
-            if (puzzlesSolvedCount > localPuzzles) {
+            if (forceAccountSync || puzzlesSolvedCount > localPuzzles) {
                 prefs[Keys.PUZZLES_SOLVED] = puzzlesSolvedCount
                 prefs[Keys.PUZZLE_STREAK] = puzzleStreak
             }
             val localCoins = prefs[Keys.ROYAL_COINS] ?: UserPreferences.DEFAULT_WELCOME_COINS
-            if (royalCoins > localCoins) {
+            if (forceAccountSync || royalCoins > localCoins) {
                 prefs[Keys.ROYAL_COINS] = royalCoins
             }
             if (isVip) {
                 prefs[Keys.IS_VIP_ACTIVE] = true
+            } else if (forceAccountSync) {
+                prefs[Keys.IS_VIP_ACTIVE] = false
+                prefs[Keys.VIP_PRODUCT_ID] = ""
             }
         }
     }
 
-    suspend fun creditRewardedAdCoins(amount: Int = 50): Int {
+    suspend fun creditRewardedAdCoins(amount: Int = 25): Int {
         var newTotal = UserPreferences.DEFAULT_WELCOME_COINS
         dataStore.edit { prefs ->
             val current = prefs[Keys.ROYAL_COINS] ?: UserPreferences.DEFAULT_WELCOME_COINS
@@ -313,40 +338,25 @@ class UserPreferencesRepository(context: Context) {
 
     suspend fun deleteLocalAccountAndData() {
         dataStore.edit { prefs ->
+            prefs.remove(Keys.LAST_CLOUD_UID)
             prefs.remove(Keys.REGISTERED_EMAIL)
             prefs.remove(Keys.REGISTERED_NAME)
             prefs.remove(Keys.PASSWORD_HASH)
             prefs.remove(Keys.PASSWORD_SALT)
-            prefs.remove(Keys.AVATAR_URL)
+            resetAccountScopedPrefs(prefs)
             prefs[Keys.HAS_COMPLETED_AUTH_GATE] = false
             prefs[Keys.IS_LOGGED_IN] = false
             prefs[Keys.IS_GUEST] = false
             prefs[Keys.AUTH_EMAIL] = ""
-            prefs[Keys.DISPLAY_NAME] = "Royal Player"
-            prefs[Keys.REGION_CODE] = "INTL"
-            prefs[Keys.GAMES_PLAYED] = 0
-            prefs[Keys.GAMES_WON] = 0
-            prefs[Keys.GAMES_DRAWN] = 0
-            prefs[Keys.GAMES_LOST] = 0
-            prefs[Keys.LOCAL_ELO] = 1200
-            prefs[Keys.PUZZLES_SOLVED] = 0
-            prefs[Keys.PUZZLE_STREAK] = 0
-            prefs[Keys.SOLVED_PUZZLE_IDS] = emptySet()
-            prefs[Keys.COMPLETED_LESSON_IDS] = emptySet()
-            prefs[Keys.REWARDED_LESSON_IDS] = emptySet()
-            prefs[Keys.BLOCKED_USER_IDS] = emptySet()
-            prefs[Keys.ROYAL_COINS] = UserPreferences.DEFAULT_WELCOME_COINS
-            prefs[Keys.UNLOCKED_BOARD_THEME_IDS] = setOf(BoardTheme.TOURNAMENT_GREEN.id)
-            prefs[Keys.UNLOCKED_PIECE_STYLE_IDS] = setOf(PieceStyle.CLASSIC_STAUNTON.id)
-            prefs[Keys.BOARD_THEME] = BoardTheme.TOURNAMENT_GREEN.id
-            prefs[Keys.PIECE_STYLE] = PieceStyle.CLASSIC_STAUNTON.id
-            prefs[Keys.IS_VIP_ACTIVE] = false
-            prefs[Keys.VIP_PRODUCT_ID] = ""
         }
     }
 
     suspend fun continueAsGuest() {
         dataStore.edit { prefs ->
+            if (!prefs[Keys.LAST_CLOUD_UID].isNullOrBlank()) {
+                prefs.remove(Keys.LAST_CLOUD_UID)
+                resetAccountScopedPrefs(prefs)
+            }
             prefs[Keys.IS_LOGGED_IN] = false
             prefs[Keys.IS_GUEST] = true
             prefs[Keys.HAS_COMPLETED_AUTH_GATE] = true
@@ -359,12 +369,41 @@ class UserPreferencesRepository(context: Context) {
 
     suspend fun signOut() {
         dataStore.edit { prefs ->
+            val hadCloudSession = !prefs[Keys.LAST_CLOUD_UID].isNullOrBlank()
             prefs[Keys.IS_LOGGED_IN] = false
             prefs[Keys.IS_GUEST] = false
             prefs[Keys.HAS_COMPLETED_AUTH_GATE] = false
             prefs[Keys.AUTH_EMAIL] = ""
             prefs.remove(Keys.AVATAR_URL)
+            if (hadCloudSession) {
+                prefs.remove(Keys.LAST_CLOUD_UID)
+                resetAccountScopedPrefs(prefs)
+            }
         }
+    }
+
+    private fun resetAccountScopedPrefs(prefs: androidx.datastore.preferences.core.MutablePreferences) {
+        prefs.remove(Keys.AVATAR_URL)
+        prefs[Keys.DISPLAY_NAME] = "Royal Player"
+        prefs[Keys.REGION_CODE] = "INTL"
+        prefs[Keys.GAMES_PLAYED] = 0
+        prefs[Keys.GAMES_WON] = 0
+        prefs[Keys.GAMES_DRAWN] = 0
+        prefs[Keys.GAMES_LOST] = 0
+        prefs[Keys.LOCAL_ELO] = 1200
+        prefs[Keys.PUZZLES_SOLVED] = 0
+        prefs[Keys.PUZZLE_STREAK] = 0
+        prefs[Keys.SOLVED_PUZZLE_IDS] = emptySet()
+        prefs[Keys.COMPLETED_LESSON_IDS] = emptySet()
+        prefs[Keys.REWARDED_LESSON_IDS] = emptySet()
+        prefs[Keys.BLOCKED_USER_IDS] = emptySet()
+        prefs[Keys.ROYAL_COINS] = UserPreferences.DEFAULT_WELCOME_COINS
+        prefs[Keys.UNLOCKED_BOARD_THEME_IDS] = setOf(BoardTheme.TOURNAMENT_GREEN.id)
+        prefs[Keys.UNLOCKED_PIECE_STYLE_IDS] = setOf(PieceStyle.CLASSIC_STAUNTON.id)
+        prefs[Keys.BOARD_THEME] = BoardTheme.TOURNAMENT_GREEN.id
+        prefs[Keys.PIECE_STYLE] = PieceStyle.CLASSIC_STAUNTON.id
+        prefs[Keys.IS_VIP_ACTIVE] = false
+        prefs[Keys.VIP_PRODUCT_ID] = ""
     }
 
     suspend fun updateProfile(displayName: String, regionCode: String) {

@@ -144,6 +144,11 @@ class OnlineMatchViewModel(application: Application) : AndroidViewModel(applicat
         if (activeRoomCode == normalized && roomJob?.isActive == true) return
 
         if (activeRoomCode.isNotBlank() && activeRoomCode != normalized) {
+            roomJob?.cancel()
+            heartbeatJob?.cancel()
+            clockJob?.cancel()
+            graceCountdownJob?.cancel()
+            aiOpponentJob?.cancel()
             voiceChatManager.leaveRoom()
         }
 
@@ -230,8 +235,8 @@ class OnlineMatchViewModel(application: Application) : AndroidViewModel(applicat
         if (session.phase != OnlineRoomPhase.ACTIVE) return
         if (state.pendingPromotionMoves.isNotEmpty()) return
 
-        // Enforce turn ownership in live Cloud matches and AI-fallback global matches
-        if ((session.isCloudBacked || session.isAiFallback) && state.gameState.activeColor != state.myColor) return
+        // Strictly enforce turn & side ownership: each player may move ONLY their own assigned color on their turn
+        if (state.gameState.activeColor != state.myColor) return
 
         val matchingMoves = state.legalMovesForSelected.filter { it.to == square }
         if (matchingMoves.isNotEmpty()) {
@@ -244,7 +249,7 @@ class OnlineMatchViewModel(application: Application) : AndroidViewModel(applicat
         }
 
         val piece = state.gameState.board.pieceAt(square)
-        if (piece != null && piece.color == state.gameState.activeColor) {
+        if (piece != null && piece.color == state.myColor && piece.color == state.gameState.activeColor) {
             if (state.selectedSquare == square) {
                 _uiState.update { it.copy(selectedSquare = null, legalMovesForSelected = emptyList()) }
             } else {
@@ -257,9 +262,10 @@ class OnlineMatchViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun onPromotionSelected(pieceType: PieceType) {
-        val move = _uiState.value.pendingPromotionMoves.firstOrNull { it.promotion == pieceType }
+        val state = _uiState.value
+        val move = state.pendingPromotionMoves.firstOrNull { it.promotion == pieceType }
         _uiState.update { it.copy(pendingPromotionMoves = emptyList()) }
-        if (move != null) {
+        if (move != null && state.gameState.activeColor == state.myColor && move.piece.color == state.myColor) {
             submitMove(move)
         }
     }
@@ -298,6 +304,19 @@ class OnlineMatchViewModel(application: Application) : AndroidViewModel(applicat
                     endReason = "RESIGNATION",
                     isPrivateRoom = isPrivate
                 )
+            } else if (
+                !state.isMatchOver &&
+                state.session?.phase == OnlineRoomPhase.WAITING &&
+                state.myColor == PieceColor.WHITE &&
+                state.session.blackUid.isBlank() &&
+                state.roomCode.isNotBlank()
+            ) {
+                onlineMatchRepo.finishMatch(
+                    roomCode = state.roomCode,
+                    winnerColor = null,
+                    endReason = "CANCELED",
+                    isPrivateRoom = isPrivate
+                )
             } else if (state.roomCode.isNotBlank()) {
                 onlineMatchRepo.updatePresence(
                     roomCode = state.roomCode,
@@ -319,6 +338,9 @@ class OnlineMatchViewModel(application: Application) : AndroidViewModel(applicat
     private fun submitMove(move: ChessMove) {
         val state = _uiState.value
         val session = state.session ?: return
+        if (state.isMatchOver || state.gameState.activeColor != state.myColor || move.piece.color != state.myColor) {
+            return
+        }
         val after = ChessRulesEngine.applyMove(state.gameState, move)
         val uci = UciMoveCodec.encode(move)
         val updatedUcis = session.moveUciList + uci
@@ -381,6 +403,14 @@ class OnlineMatchViewModel(application: Application) : AndroidViewModel(applicat
         roomJob = viewModelScope.launch {
             onlineMatchRepo.observeRoom(roomCode, isPrivateRoom = isPrivateRoom).collect { session ->
                 if (session == null) return@collect
+
+                val currentPly = _uiState.value.gameState.moveHistory.size
+                if (session.moveUciList.size < currentPly &&
+                    session.phase != OnlineRoomPhase.FINISHED &&
+                    !session.isAiFallback
+                ) {
+                    return@collect
+                }
 
                 val replayed = UciMoveCodec.replay(session.moveUciList)
                 if (session.moveUciList.size > lastObservedMoveCount) {

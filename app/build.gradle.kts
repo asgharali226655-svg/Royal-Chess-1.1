@@ -135,7 +135,7 @@ dependencies {
   // Uncomment to use Firestore:
   implementation(libs.firebase.firestore)
 
-  // Firebase Auth support (Email/Password + local fallback); profile photos now stored in Firestore photoBase64
+  // Firebase Auth (profile photos use compressed Base64 synced directly in Cloud Firestore)
   implementation(libs.firebase.auth)
   // implementation(libs.firebase.storage)
   // implementation(libs.androidx.credentials)

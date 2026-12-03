@@ -1,5 +1,6 @@
 package com.example.feature.play
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -19,11 +20,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Timer
@@ -41,6 +42,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -87,11 +90,16 @@ fun PlayOnlineScreen(
 ) {
     val extended = RoyalChessThemeTokens.extendedColors
     val scrollState = rememberScrollState()
+    val latestMatchmakingState by rememberUpdatedState(matchmakingState)
+
+    BackHandler(enabled = matchmakingState.isSearching && matchmakingState.matchedOpponentName == null) {
+        onCancelGlobalMatchmaking()
+    }
 
     // Ensure queue ticket is cleaned up if user navigates away while searching
     DisposableEffect(Unit) {
         onDispose {
-            if (matchmakingState.isSearching && matchmakingState.matchedOpponentName == null) {
+            if (latestMatchmakingState.isSearching && latestMatchmakingState.matchedOpponentName == null) {
                 onCancelGlobalMatchmaking()
             }
         }
@@ -185,7 +193,7 @@ fun PlayOnlineScreen(
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalGold)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Login,
+                                        imageVector = Icons.AutoMirrored.Rounded.Login,
                                         contentDescription = null,
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -403,7 +411,7 @@ fun PlayOnlineScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Search for a real waiting player worldwide in Firebase Firestore for 8 seconds, with instant automatic pairing against a realistic AI opponent if no human joins.",
+                                text = "Search for a real waiting player worldwide in Firebase Firestore for 15 seconds, with instant automatic pairing against a realistic AI opponent if no human joins.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -492,9 +500,9 @@ fun PlayOnlineScreen(
                     RoadmapTransparencyCard(
                         badgeText = "ONLINE ARENA ENGINE",
                         title = "Real-Time Matchmaking & WebRTC Voice",
-                        description = "Live Cloud Firestore matchmaking searches for real players for 8 seconds and automatically pairs you with a realistic AI opponent (1150–1300 ELO) so matches start immediately.",
+                        description = "Live Cloud Firestore matchmaking searches for real players for 15 seconds and automatically pairs you with a realistic AI opponent (1150–1300 ELO) so matches start immediately.",
                         milestones = listOf(
-                            RoadmapMilestone("Real-time Firestore matchmaking + 8-second auto AI Bot fallback", isReady = true),
+                            RoadmapMilestone("Real-time Firestore matchmaking + 15-second auto AI Bot fallback", isReady = true),
                             RoadmapMilestone("Private 6-character Friend Rooms with WhatsApp invite & WebRTC voice chat", isReady = true),
                             RoadmapMilestone("Auto-reconnect & 30-second opponent disconnect protection", isReady = true)
                         )

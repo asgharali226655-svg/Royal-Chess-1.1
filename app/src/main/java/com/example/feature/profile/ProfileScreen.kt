@@ -26,12 +26,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Feedback
-import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.Settings
@@ -50,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,6 +99,7 @@ fun ProfileScreen(
     avatarFeedback: String? = null,
     isDeletingAccount: Boolean = false,
     accountActionError: String? = null,
+    onRefreshProfile: () -> Unit = {},
     onUploadAvatar: (Uri) -> Unit = {},
     onUploadAvatarFile: (File) -> Unit = {},
     onAvatarReadError: (String) -> Unit = {},
@@ -122,6 +124,10 @@ fun ProfileScreen(
     var showDeleteAccountDialog by rememberSaveable { mutableStateOf(false) }
     var rewardedAdMessage by rememberSaveable { mutableStateOf<String?>(null) }
     val scrollState = rememberScrollState()
+
+    LaunchedEffect(preferences.isLoggedIn) {
+        onRefreshProfile()
+    }
 
     // Zero-permission Android Photo Picker (Google Play policy compliant).
     // Immediately copies ContentResolver stream to app cache on the caller context before switching dispatchers
@@ -319,7 +325,7 @@ fun ProfileScreen(
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = PureWhite)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Login,
+                                        imageVector = Icons.AutoMirrored.Rounded.Login,
                                         contentDescription = null,
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -403,10 +409,10 @@ fun ProfileScreen(
                 }
 
                 RoyalWideActionCard(
-                    title = "Watch Ad for +50 Royal Coins",
-                    subtitle = rewardedAdMessage ?: "Watch a short Unity rewarded video to earn +50 Royal Coins synced to Firebase",
+                    title = "Watch Ad for +25 Royal Coins",
+                    subtitle = rewardedAdMessage ?: "Watch a short Unity rewarded video to earn +25 Royal Coins synced to Firebase",
                     icon = Icons.Rounded.PlayCircle,
-                    badgeText = "+50 COINS",
+                    badgeText = "+25 COINS",
                     badgeTone = PillTone.GOLD,
                     iconTint = RoyalGoldDeep,
                     iconBackground = extended.goldContainer,

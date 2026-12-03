@@ -18,11 +18,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Feedback
-import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.WorkspacePremium
@@ -344,7 +344,7 @@ fun SettingsScreen(
                                     shape = RoundedCornerShape(12.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue, contentColor = PureWhite)
                                 ) {
-                                    Icon(Icons.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("Sign In")
                                 }
@@ -539,7 +539,15 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showSignOutDialog = false },
             title = { Text("Sign Out?") },
-            text = { Text("Return to the Login screen? Your local account and stats remain saved on this device.") },
+            text = {
+                Text(
+                    if (isCloudSyncConfigured) {
+                        "You will return to the Sign In screen. Your registered account and cloud progress remain saved in Firebase."
+                    } else {
+                        "Return to the Login screen? Your local account and stats remain saved on this device."
+                    }
+                )
+            },
             confirmButton = {
                 Button(
                     onClick = {

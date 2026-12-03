@@ -383,11 +383,11 @@ private fun PuzzleControlPanel(
         // Feedback Banner
         when (feedback) {
             PuzzleFeedback.SOLVED -> {
-                val newlyAwarded = lastReward?.newlySolved == true
+                val newlyAwardedReward = lastReward?.takeIf { it.newlySolved }
                 Surface(
                     shape = MaterialTheme.shapes.medium,
-                    color = if (newlyAwarded) RoyalGold.copy(alpha = 0.2f) else RoyalSuccessContainer,
-                    border = BorderStroke(1.4.dp, if (newlyAwarded) RoyalGold else RoyalSuccess),
+                    color = if (newlyAwardedReward != null) RoyalGold.copy(alpha = 0.2f) else RoyalSuccessContainer,
+                    border = BorderStroke(1.4.dp, if (newlyAwardedReward != null) RoyalGold else RoyalSuccess),
                     modifier = Modifier.testTag("puzzle_solved_reward_banner")
                 ) {
                     Row(
@@ -398,28 +398,28 @@ private fun PuzzleControlPanel(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
-                            imageVector = if (newlyAwarded) Icons.Rounded.MonetizationOn else Icons.Rounded.CheckCircle,
+                            imageVector = if (newlyAwardedReward != null) Icons.Rounded.MonetizationOn else Icons.Rounded.CheckCircle,
                             contentDescription = null,
-                            tint = if (newlyAwarded) RoyalGoldDeep else RoyalSuccess,
+                            tint = if (newlyAwardedReward != null) RoyalGoldDeep else RoyalSuccess,
                             modifier = Modifier.size(26.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (newlyAwarded && lastReward != null) {
-                                    if (lastReward.isVipDoubled) {
-                                        "+${lastReward.coinsEarned} Royal Coins Earned! (2x VIP)"
+                                text = if (newlyAwardedReward != null) {
+                                    if (newlyAwardedReward.isVipDoubled) {
+                                        "+${newlyAwardedReward.coinsEarned} Royal Coins Earned! (2x VIP)"
                                     } else {
-                                        "+${lastReward.coinsEarned} Royal Coins Earned!"
+                                        "+${newlyAwardedReward.coinsEarned} Royal Coins Earned!"
                                     }
                                 } else {
                                     "Brilliant Move! Puzzle Solved"
                                 },
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                color = if (newlyAwarded) RoyalInk else RoyalSuccess
+                                color = if (newlyAwardedReward != null) RoyalInk else RoyalSuccess
                             )
                             Text(
-                                text = if (newlyAwarded && lastReward != null) {
-                                    "+${lastReward.eloDelta} ELO Rating • Played ${puzzle.solutionFrom.algebraic} → ${puzzle.solutionTo.algebraic}"
+                                text = if (newlyAwardedReward != null) {
+                                    "+${newlyAwardedReward.eloDelta} ELO Rating • Played ${puzzle.solutionFrom.algebraic} → ${puzzle.solutionTo.algebraic}"
                                 } else {
                                     "Played ${puzzle.solutionFrom.algebraic} → ${puzzle.solutionTo.algebraic} • Practice replay (reward already claimed)."
                                 },

@@ -89,6 +89,7 @@ class BillingManager(
 ) {
     companion object {
         private const val TAG = "RoyalChessBilling"
+        private const val BILLING_SYNC_TIMEOUT_MS = 6_000L
         private val SUBSCRIPTION_PRODUCT_IDS = listOf(
             BillingUiState.PRODUCT_ROYAL_VIP_YEARLY,
             BillingUiState.PRODUCT_ROYAL_VIP_MONTHLY
@@ -102,6 +103,7 @@ class BillingManager(
     val state: StateFlow<BillingUiState> = _state.asStateFlow()
 
     private var cachedProductDetails: Map<String, ProductDetails> = emptyMap()
+    private var pendingConnection: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
 
     private val purchasesUpdatedListener = PurchasesUpdatedListener { billingResult, purchases ->
         when (billingResult.responseCode) {
@@ -123,12 +125,30 @@ class BillingManager(
                 _state.update { it.copy(isPurchaseInProgress = false) }
                 restorePurchases()
             }
+            BillingClient.BillingResponseCode.ITEM_UNAVAILABLE -> {
+                _state.update {
+                    it.copy(
+                        isPurchaseInProgress = false,
+                        statusMessage = "This Royal VIP plan is currently pending Google Play Store activation. Please try again later."
+                    )
+                }
+            }
+            BillingClient.BillingResponseCode.BILLING_UNAVAILABLE,
+            BillingClient.BillingResponseCode.SERVICE_UNAVAILABLE,
+            BillingClient.BillingResponseCode.NETWORK_ERROR -> {
+                _state.update {
+                    it.copy(
+                        isPurchaseInProgress = false,
+                        statusMessage = "Google Play Billing is unavailable right now. Check your internet connection and Google Play sign-in, then try again."
+                    )
+                }
+            }
             else -> {
                 Log.w(TAG, "Purchase flow failed: code=${billingResult.responseCode} msg=${billingResult.debugMessage}")
                 _state.update {
                     it.copy(
                         isPurchaseInProgress = false,
-                        statusMessage = "Google Play Billing returned: ${billingResult.debugMessage.ifBlank { "Unavailable right now" }}"
+                        statusMessage = friendlyBillingError(billingResult)
                     )
                 }
             }
@@ -146,42 +166,17 @@ class BillingManager(
         .build()
 
     fun connectAndSync() {
-        if (billingClient.isReady) {
-            scope.launch {
-                queryCatalog()
-                queryActiveSubscriptions(userTriggeredRestore = false)
+        scope.launch {
+            _state.update { it.copy(isQueryingStore = true) }
+            try {
+                val connected = ensureConnectedSuspending()
+                if (connected) {
+                    queryCatalog()
+                    queryActiveSubscriptions(userTriggeredRestore = false)
+                }
+            } finally {
+                _state.update { it.copy(isQueryingStore = false) }
             }
-            return
-        }
-
-        _state.update { it.copy(isQueryingStore = true) }
-        try {
-            billingClient.startConnection(object : BillingClientStateListener {
-                override fun onBillingSetupFinished(billingResult: BillingResult) {
-                    if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                        _state.update { it.copy(isBillingConnected = true, isQueryingStore = false) }
-                        scope.launch {
-                            queryCatalog()
-                            queryActiveSubscriptions(userTriggeredRestore = false)
-                        }
-                    } else {
-                        Log.w(TAG, "Billing setup unavailable: ${billingResult.debugMessage}")
-                        _state.update {
-                            it.copy(
-                                isBillingConnected = false,
-                                isQueryingStore = false
-                            )
-                        }
-                    }
-                }
-
-                override fun onBillingServiceDisconnected() {
-                    _state.update { it.copy(isBillingConnected = false, isQueryingStore = false) }
-                }
-            })
-        } catch (t: Throwable) {
-            Log.w(TAG, "BillingClient startConnection failed: ${t.message}")
-            _state.update { it.copy(isBillingConnected = false, isQueryingStore = false) }
         }
     }
 
@@ -190,58 +185,199 @@ class BillingManager(
             _state.update { it.copy(statusMessage = "Unable to open Google Play Billing right now.") }
             return
         }
-
-        val details = cachedProductDetails[productId]
-        val offerToken = details?.subscriptionOfferDetails?.firstOrNull()?.offerToken
-
-        if (!billingClient.isReady || details == null || offerToken.isNullOrBlank()) {
-            _state.update {
-                it.copy(
-                    statusMessage = "Google Play product '$productId' is not configured on this track yet. Configure '$productId' in Play Console (or use the Test VIP Preview switch below in debug builds)."
-                )
-            }
-            if (!billingClient.isReady) {
-                connectAndSync()
-            }
+        if (productId !in SUBSCRIPTION_PRODUCT_IDS) {
+            _state.update { it.copy(statusMessage = "Selected Royal VIP plan is invalid.") }
             return
         }
+        if (_state.value.isPurchaseInProgress) return
 
-        val productParams = BillingFlowParams.ProductDetailsParams.newBuilder()
-            .setProductDetails(details)
-            .setOfferToken(offerToken)
-            .build()
-
-        val flowParams = BillingFlowParams.newBuilder()
-            .setProductDetailsParamsList(listOf(productParams))
-            .build()
-
-        _state.update { it.copy(isPurchaseInProgress = true, statusMessage = null) }
-        val result = billingClient.launchBillingFlow(activity, flowParams)
-        if (result.responseCode != BillingClient.BillingResponseCode.OK) {
+        scope.launch {
             _state.update {
                 it.copy(
-                    isPurchaseInProgress = false,
-                    statusMessage = "Could not launch Google Play checkout (${result.debugMessage})."
+                    isPurchaseInProgress = true,
+                    statusMessage = null
                 )
+            }
+
+            try {
+                var details = cachedProductDetails[productId]
+                var offerToken = selectOfferToken(details)
+
+                if (!billingClient.isReady || details == null || offerToken.isNullOrBlank()) {
+                    _state.update { it.copy(isQueryingStore = true) }
+                    try {
+                        val connected = kotlinx.coroutines.withTimeoutOrNull(BILLING_SYNC_TIMEOUT_MS) {
+                            val ready = ensureConnectedSuspending()
+                            if (ready) {
+                                queryCatalog()
+                            }
+                            ready
+                        } ?: false
+
+                        if (!connected) {
+                            _state.update {
+                                it.copy(
+                                    isPurchaseInProgress = false,
+                                    statusMessage = unavailableProductMessage(productId, networkLikely = true)
+                                )
+                            }
+                            return@launch
+                        }
+
+                        details = cachedProductDetails[productId]
+                        offerToken = selectOfferToken(details)
+                    } finally {
+                        _state.update { it.copy(isQueryingStore = false) }
+                    }
+                }
+
+                if (details == null || offerToken.isNullOrBlank()) {
+                    _state.update {
+                        it.copy(
+                            isPurchaseInProgress = false,
+                            statusMessage = unavailableProductMessage(productId, networkLikely = false)
+                        )
+                    }
+                    return@launch
+                }
+
+                if (activity.isFinishing || activity.isDestroyed) {
+                    _state.update {
+                        it.copy(
+                            isPurchaseInProgress = false,
+                            statusMessage = "Unable to open Google Play Billing right now."
+                        )
+                    }
+                    return@launch
+                }
+
+                val productParams = BillingFlowParams.ProductDetailsParams.newBuilder()
+                    .setProductDetails(details)
+                    .setOfferToken(offerToken)
+                    .build()
+
+                val flowParams = BillingFlowParams.newBuilder()
+                    .setProductDetailsParamsList(listOf(productParams))
+                    .build()
+
+                val launchResult = runCatching {
+                    billingClient.launchBillingFlow(activity, flowParams)
+                }.getOrElse { err ->
+                    Log.w(TAG, "launchBillingFlow threw: ${err.message}")
+                    _state.update {
+                        it.copy(
+                            isPurchaseInProgress = false,
+                            statusMessage = "Could not launch Google Play checkout right now. Please try again."
+                        )
+                    }
+                    return@launch
+                }
+
+                if (launchResult.responseCode != BillingClient.BillingResponseCode.OK) {
+                    _state.update {
+                        it.copy(
+                            isPurchaseInProgress = false,
+                            statusMessage = friendlyBillingError(launchResult)
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Unexpected VIP purchase failure: ${t.message}")
+                _state.update {
+                    it.copy(
+                        isPurchaseInProgress = false,
+                        isQueryingStore = false,
+                        statusMessage = "Unable to start Google Play subscription right now. Please try again."
+                    )
+                }
             }
         }
     }
 
     fun restorePurchases() {
-        if (!billingClient.isReady) {
-            _state.update {
-                it.copy(statusMessage = "Connecting to Google Play to check active subscriptions...")
-            }
-            connectAndSync()
-            return
-        }
+        if (_state.value.isQueryingStore) return
         scope.launch {
-            queryActiveSubscriptions(userTriggeredRestore = true)
+            _state.update {
+                it.copy(
+                    isQueryingStore = true,
+                    statusMessage = "Checking Google Play for active Royal VIP subscriptions..."
+                )
+            }
+            try {
+                val connected = kotlinx.coroutines.withTimeoutOrNull(BILLING_SYNC_TIMEOUT_MS) {
+                    val ready = ensureConnectedSuspending()
+                    if (ready) {
+                        queryCatalog()
+                        queryActiveSubscriptions(userTriggeredRestore = true)
+                    }
+                    ready
+                } ?: false
+
+                if (!connected) {
+                    _state.update {
+                        it.copy(
+                            statusMessage = "Unable to connect to Google Play right now. Please check your internet and Google Play Store sign-in."
+                        )
+                    }
+                }
+            } finally {
+                _state.update { it.copy(isQueryingStore = false) }
+            }
         }
     }
 
     fun clearStatusMessage() {
         _state.update { it.copy(statusMessage = null) }
+    }
+
+    private suspend fun ensureConnectedSuspending(): Boolean {
+        if (billingClient.isReady) {
+            _state.update { it.copy(isBillingConnected = true) }
+            return true
+        }
+
+        pendingConnection?.let { existing ->
+            return runCatching { existing.await() }.getOrDefault(false)
+        }
+
+        val deferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        pendingConnection = deferred
+
+        val started = runCatching {
+            billingClient.startConnection(object : BillingClientStateListener {
+                override fun onBillingSetupFinished(billingResult: BillingResult) {
+                    val ok = billingResult.responseCode == BillingClient.BillingResponseCode.OK
+                    if (!ok) {
+                        Log.w(TAG, "Billing setup unavailable: ${billingResult.debugMessage}")
+                    }
+                    _state.update { it.copy(isBillingConnected = ok) }
+                    pendingConnection = null
+                    if (!deferred.isCompleted) deferred.complete(ok)
+                }
+
+                override fun onBillingServiceDisconnected() {
+                    _state.update { it.copy(isBillingConnected = false) }
+                    pendingConnection = null
+                    if (!deferred.isCompleted) deferred.complete(false)
+                }
+            })
+        }
+
+        if (started.isFailure) {
+            Log.w(TAG, "BillingClient startConnection failed: ${started.exceptionOrNull()?.message}")
+            pendingConnection = null
+            _state.update { it.copy(isBillingConnected = false) }
+            if (!deferred.isCompleted) deferred.complete(false)
+            return false
+        }
+
+        return kotlinx.coroutines.withTimeoutOrNull(BILLING_SYNC_TIMEOUT_MS) {
+            deferred.await()
+        } ?: run {
+            pendingConnection = null
+            _state.update { it.copy(isBillingConnected = false) }
+            false
+        }
     }
 
     private suspend fun queryCatalog() {
@@ -257,7 +393,10 @@ class BillingManager(
             .build()
 
         val result = runCatching { billingClient.queryProductDetails(params) }.getOrNull() ?: return
-        if (result.billingResult.responseCode != BillingClient.BillingResponseCode.OK) return
+        if (result.billingResult.responseCode != BillingClient.BillingResponseCode.OK) {
+            Log.w(TAG, "queryProductDetails code=${result.billingResult.responseCode} msg=${result.billingResult.debugMessage}")
+            return
+        }
 
         val detailsList = result.productDetailsList.orEmpty()
         if (detailsList.isEmpty()) return
@@ -268,7 +407,7 @@ class BillingManager(
             val fallback = BillingUiState.defaultFallbackPlans().firstOrNull { it.productId == id }
             val storeDetails = cachedProductDetails[id]
             val pricingPhase = storeDetails?.subscriptionOfferDetails
-                ?.firstOrNull()
+                ?.firstOrNull { !it.offerToken.isNullOrBlank() }
                 ?.pricingPhases
                 ?.pricingPhaseList
                 ?.firstOrNull()
@@ -297,7 +436,7 @@ class BillingManager(
         val result = runCatching { billingClient.queryPurchasesAsync(params) }.getOrNull()
         if (result == null || result.billingResult.responseCode != BillingClient.BillingResponseCode.OK) {
             if (userTriggeredRestore) {
-                _state.update { it.copy(statusMessage = "Unable to query Google Play purchases right now.") }
+                _state.update { it.copy(statusMessage = "Unable to query Google Play purchases right now. Please try again.") }
             }
             return
         }
@@ -320,6 +459,7 @@ class BillingManager(
                     .setPurchaseToken(activeVipPurchase.purchaseToken)
                     .build()
                 runCatching { billingClient.acknowledgePurchase(ackParams) }
+                    .onFailure { Log.w(TAG, "acknowledgePurchase failed: ${it.message}") }
             }
             val productId = activeVipPurchase.products.firstOrNull { it in SUBSCRIPTION_PRODUCT_IDS }
                 ?: BillingUiState.PRODUCT_ROYAL_VIP_MONTHLY
@@ -335,25 +475,89 @@ class BillingManager(
                 )
             }
             onVipEntitlementChanged(true, productId)
-        } else {
+            return
+        }
+
+        val pendingVipPurchase = purchases.firstOrNull { purchase ->
+            purchase.purchaseState == Purchase.PurchaseState.PENDING &&
+                purchase.products.any { it in SUBSCRIPTION_PRODUCT_IDS }
+        }
+
+        if (pendingVipPurchase != null) {
+            val productId = pendingVipPurchase.products.firstOrNull { it in SUBSCRIPTION_PRODUCT_IDS }
+                ?: BillingUiState.PRODUCT_ROYAL_VIP_MONTHLY
             _state.update {
                 it.copy(
                     isVipEntitledFromStore = false,
-                    activeProductId = "",
-                    statusMessage = if (userTriggeredRestore) {
-                        "No active Royal VIP subscription found on this Google Play account."
-                    } else {
-                        it.statusMessage
-                    }
+                    activeProductId = productId,
+                    statusMessage = "Your Royal VIP purchase is pending confirmation in Google Play. Perks will unlock automatically once payment completes."
                 )
             }
-            if (userTriggeredRestore) {
-                onVipEntitlementChanged(false, "")
+            return
+        }
+
+        _state.update {
+            it.copy(
+                isVipEntitledFromStore = false,
+                activeProductId = "",
+                statusMessage = if (userTriggeredRestore) {
+                    "No active Royal VIP subscription found on this Google Play account."
+                } else {
+                    it.statusMessage
+                }
+            )
+        }
+        if (userTriggeredRestore) {
+            onVipEntitlementChanged(false, "")
+        }
+    }
+
+    private fun selectOfferToken(details: ProductDetails?): String? {
+        return details?.subscriptionOfferDetails
+            ?.firstOrNull { !it.offerToken.isNullOrBlank() }
+            ?.offerToken
+    }
+
+    private fun unavailableProductMessage(productId: String, networkLikely: Boolean): String {
+        val base = if (networkLikely) {
+            "Google Play Store is not reachable right now. Ensure you are signed into Google Play with an active connection and try again."
+        } else {
+            "Royal VIP plan ($productId) is temporarily unavailable or pending activation on Google Play. Please try again shortly."
+        }
+        return if (BuildConfig.DEBUG) {
+            "$base (Debug tip: you can also test VIP perks with the preview switch below.)"
+        } else {
+            base
+        }
+    }
+
+    private fun friendlyBillingError(result: BillingResult): String {
+        return when (result.responseCode) {
+            BillingClient.BillingResponseCode.SERVICE_DISCONNECTED,
+            BillingClient.BillingResponseCode.SERVICE_UNAVAILABLE,
+            BillingClient.BillingResponseCode.NETWORK_ERROR,
+            BillingClient.BillingResponseCode.BILLING_UNAVAILABLE -> {
+                "Google Play Billing is unavailable right now. Please check your internet connection and Google Play account."
+            }
+            BillingClient.BillingResponseCode.ITEM_UNAVAILABLE -> {
+                "This subscription plan is currently unavailable or pending Play Console activation."
+            }
+            else -> {
+                val detail = result.debugMessage.takeIf { it.isNotBlank() }
+                if (detail != null) {
+                    "Google Play Billing could not complete the request: $detail"
+                } else {
+                    "Google Play Billing could not complete the request. Please try again."
+                }
             }
         }
     }
 
     fun release() {
+        pendingConnection?.let { deferred ->
+            if (!deferred.isCompleted) deferred.complete(false)
+        }
+        pendingConnection = null
         runCatching {
             if (billingClient.isReady) {
                 billingClient.endConnection()

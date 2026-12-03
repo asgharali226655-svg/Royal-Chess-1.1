@@ -336,7 +336,7 @@ fun DeleteAccountConfirmationDialog(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "• Synced Firestore profile picture (photoBase64)",
+                            text = "• Cloud Firestore profile picture (avatarBase64 / avatarUrl)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )

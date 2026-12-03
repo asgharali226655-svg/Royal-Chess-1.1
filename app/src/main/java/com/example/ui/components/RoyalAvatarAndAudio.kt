@@ -66,10 +66,14 @@ fun RoyalPlayerAvatar(
 
     val context = LocalContext.current
     val fallbackPainter = painterResource(id = R.drawable.img_royal_knight)
-    val imageModel: Any? = remember(avatarUrl) {
+    val decodedBytes = remember(avatarUrl) {
+        ProfileAvatarRepository.decodeBase64Bytes(avatarUrl)
+    }
+    val imageModel: Any? = remember(avatarUrl, decodedBytes) {
         when {
-            avatarUrl.isBlank() -> null
-            else -> ProfileAvatarRepository.decodeBase64ToBytes(avatarUrl) ?: avatarUrl
+            decodedBytes != null -> decodedBytes
+            avatarUrl.startsWith("http://") || avatarUrl.startsWith("https://") -> avatarUrl
+            else -> null
         }
     }
 
@@ -159,11 +163,11 @@ fun PrivacyPolicyDialog(
             ) {
                 PrivacySection(
                     heading = "1. Account & Profile Information",
-                    body = "When you create an account, Royal Chess stores your email address, display name, region code, compressed 150x150 profile photo, Royal Coins, ELO rating, and match history in Firebase Authentication and Cloud Firestore (or locally via Jetpack DataStore in Guest mode)."
+                    body = "When you create an account, Royal Chess stores your email address, display name, region code, compressed profile avatar (avatarBase64 / avatarUrl), Royal Coins, ELO rating, and match history in Firebase Authentication and Cloud Firestore (or locally via Jetpack DataStore in Guest mode)."
                 )
                 PrivacySection(
                     heading = "2. Profile Photos & Android Photo Picker",
-                    body = "Selecting a profile photo uses the zero-permission Android Photo Picker so Royal Chess only receives the single image you explicitly pick. Your photo is resized to 150x150 JPEG and synced securely in your Firestore profile so it persists across logouts and devices."
+                    body = "Selecting a profile photo uses the zero-permission Android Photo Picker so Royal Chess only receives the single image you explicitly pick. Your photo is cropped and compressed to a compact 200x200 JPEG, encoded as Base64, and saved directly in your Cloud Firestore profile document so it persists across restarts and devices."
                 )
                 PrivacySection(
                     heading = "3. Real-Time Voice Chat (WebRTC)",
@@ -171,11 +175,11 @@ fun PrivacyPolicyDialog(
                 )
                 PrivacySection(
                     heading = "4. Advertising (Unity Ads & Google AdMob)",
-                    body = "Royal Chess integrates Unity Ads (post-match interstitial and optional rewarded ads for Royal Coins) and Google AdMob banners. These ad networks may collect device identifiers and ad interaction data in accordance with their privacy policies."
+                    body = "Royal Chess integrates Unity Ads (post-match interstitial and optional rewarded ads for +25 Royal Coins) and Google AdMob banners. These ad networks may collect device identifiers and ad interaction data in accordance with their privacy policies."
                 )
                 PrivacySection(
                     heading = "5. Account Deletion & User Control",
-                    body = "You can permanently delete your Royal Chess account at any time from Profile or Settings using the Delete Account option. Deletion permanently removes your Firebase Auth user, Firestore profile/match records, Leaderboard entry, profile photo, and local device data."
+                    body = "You can permanently delete your Royal Chess account at any time from Profile or Settings using the Delete Account option. Deletion permanently removes your Firebase Auth user, Cloud Firestore profile/avatar/match records, Leaderboard entry, and local device data."
                 )
             }
         },

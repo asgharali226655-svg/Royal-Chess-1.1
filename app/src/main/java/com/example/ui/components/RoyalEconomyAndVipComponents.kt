@@ -269,7 +269,7 @@ fun RoyalVipPassSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val extended = RoyalChessThemeTokens.extendedColors
-    var selectedProductId by rememberSaveable {
+    var selectedProductId by rememberSaveable(activeVipProductId) {
         mutableStateOf(
             activeVipProductId.ifBlank { BillingUiState.PRODUCT_ROYAL_VIP_YEARLY }
         )
@@ -429,7 +429,7 @@ fun RoyalVipPassSheet(
             // Primary Subscribe / Active CTA
             Button(
                 onClick = { onSubscribe(selectedProductId) },
-                enabled = !billingState.isPurchaseInProgress,
+                enabled = !billingState.isPurchaseInProgress && !billingState.isQueryingStore,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
@@ -463,22 +463,35 @@ fun RoyalVipPassSheet(
             // Mandatory Restore Purchases button (Google Play Payments Policy)
             OutlinedButton(
                 onClick = onRestorePurchases,
+                enabled = !billingState.isPurchaseInProgress && !billingState.isQueryingStore,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
                     .testTag("vip_restore_purchases_button"),
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Restore,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Restore Purchases",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                )
+                if (billingState.isQueryingStore) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Syncing Google Play...",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Restore,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Restore Purchases",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
             }
 
             // Safe Debug/Local Preview Switch so testers can verify all VIP perks before Play Console SKUs go live

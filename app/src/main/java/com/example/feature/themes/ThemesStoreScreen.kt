@@ -296,12 +296,12 @@ fun ThemesStoreScreen(
                     trailingLabel = "Permanent Unlock"
                 )
                 Text(
-                    text = "Earn Royal Coins by solving Daily Puzzles (+25 Coins), completing Learn Chess lessons (+50 Coins), or watching a rewarded video (+50 Coins).",
+                    text = "Earn Royal Coins by solving Daily Puzzles (+25 Coins), completing Learn Chess lessons (+50 Coins), or watching a rewarded video (+25 Coins).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                // Unity Ads Rewarded Video Card (+50 Royal Coins on completion)
+                // Unity Ads Rewarded Video Card (+25 Royal Coins on completion)
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = extended.goldContainer,
@@ -334,7 +334,7 @@ fun ThemesStoreScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Watch Ad for +50 Royal Coins",
+                                text = "Watch Ad for +25 Royal Coins",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 color = RoyalInk
                             )
@@ -357,7 +357,7 @@ fun ThemesStoreScreen(
                                     }
                                 )
                             },
-                            enabled = !unityAdsState.isShowingAd,
+                            enabled = !unityAdsState.isShowingAd && !unityAdsState.isLoadingRewarded,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = RoyalBlue,
@@ -368,7 +368,7 @@ fun ThemesStoreScreen(
                                 .testTag("themes_store_watch_ad_button")
                         ) {
                             Text(
-                                text = if (unityAdsState.isShowingAd) "Loading..." else "+50 Coins",
+                                text = if (unityAdsState.isShowingAd || unityAdsState.isLoadingRewarded) "Loading..." else "+25 Coins",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                             )
                         }

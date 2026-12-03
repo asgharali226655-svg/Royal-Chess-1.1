@@ -88,8 +88,8 @@ data class GlobalMatchFound(
 
 /**
  * Manages:
- * 1. Global Online Matchmaking (`matchmaking_queue` -> `online_matches/{roomCode}`) with an
- *    8-second automatic AI Bot fallback (realistic player name, country badge, 1150-1300 ELO).
+ * 1. Global Online Matchmaking (`matchmaking_queue` -> `online_matches/{roomCode}`) with a
+ *    15-second automatic AI Bot fallback (realistic player name, country badge, 1150-1300 ELO).
  * 2. Play with Friend private rooms stored in Cloud Firestore (`private_rooms/{roomCode}`)
  *    so two players connect immediately via a 6-character Room Code.
  */
@@ -104,7 +104,7 @@ class OnlineMatchRepository(
         private const val COLLECTION_MATCHMAKING_QUEUE = "matchmaking_queue"
         private const val ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         private const val ROOM_CODE_LENGTH = 6
-        const val GLOBAL_MATCHMAKING_TIMEOUT_SECONDS = 8
+        const val GLOBAL_MATCHMAKING_TIMEOUT_SECONDS = 15
         private const val QUEUE_STALE_MS = 45_000L
         private val secureRandom = SecureRandom()
 
@@ -161,12 +161,7 @@ class OnlineMatchRepository(
     }
 
     private fun shareableAvatarForMatch(preferences: UserPreferences): String {
-        val b64 = ProfileAvatarRepository.extractBase64(preferences.avatarUrl)
-        return when {
-            b64.isNotBlank() -> ProfileAvatarRepository.toDataUri(b64)
-            preferences.avatarUrl.startsWith("http") -> preferences.avatarUrl
-            else -> ""
-        }
+        return ProfileAvatarRepository.normalizeAvatarForCloud(preferences.avatarUrl)
     }
 
     suspend fun createFriendRoom(
@@ -219,6 +214,7 @@ class OnlineMatchRepository(
             "phase" to OnlineRoomPhase.WAITING.name,
             "isPrivateRoom" to true,
             "whiteUid" to uid,
+            "whitePlayerId" to uid,
             "whiteName" to preferences.displayName,
             "whiteCountryCode" to preferences.regionCode,
             "whiteAvatarUrl" to avatar,
@@ -226,6 +222,7 @@ class OnlineMatchRepository(
             "whiteConnected" to true,
             "whiteLastSeenMs" to now,
             "blackUid" to "",
+            "blackPlayerId" to "",
             "blackName" to "Waiting for Opponent...",
             "blackCountryCode" to "INTL",
             "blackAvatarUrl" to "",
@@ -267,6 +264,7 @@ class OnlineMatchRepository(
                     if (error != null || snap == null || !snap.exists()) return@addSnapshotListener
                     val phase = snap.getString("phase")
                     val blackUid = snap.getString("blackUid").orEmpty()
+                        .ifBlank { snap.getString("blackPlayerId").orEmpty() }
                     if (phase == OnlineRoomPhase.ACTIVE.name && blackUid.isNotBlank()) {
                         trySend(true)
                     }
@@ -335,65 +333,84 @@ class OnlineMatchRepository(
 
         return try {
             val docRef = db.collection(COLLECTION_PRIVATE_ROOMS).document(code)
-            val snap = docRef.get().awaitResult()
-            if (!snap.exists()) {
-                return RoomJoinResult.Error("Room \"$code\" was not found. Double-check the code with your friend.")
-            }
-            val whiteUid = snap.getString("whiteUid").orEmpty()
-            val blackUid = snap.getString("blackUid").orEmpty()
+            db.runTransaction { tx ->
+                val snap = tx.get(docRef)
+                if (!snap.exists()) {
+                    throw IllegalStateException("NOT_FOUND")
+                }
+                if (snap.getString("phase") == OnlineRoomPhase.FINISHED.name) {
+                    throw IllegalStateException("ROOM_FINISHED")
+                }
+                val whiteUid = snap.getString("whiteUid").orEmpty()
+                    .ifBlank { snap.getString("whitePlayerId").orEmpty() }
+                val blackUid = snap.getString("blackUid").orEmpty()
+                    .ifBlank { snap.getString("blackPlayerId").orEmpty() }
 
-            if (whiteUid == uid) {
-                docRef.update(mapOf("whiteConnected" to true, "whiteLastSeenMs" to now)).awaitResult()
-                return RoomJoinResult.Success(
+                when {
+                    whiteUid == uid -> {
+                        tx.set(
+                            docRef,
+                            mapOf("whiteConnected" to true, "whiteLastSeenMs" to now),
+                            SetOptions.merge()
+                        )
+                        PieceColor.WHITE
+                    }
+                    blackUid == uid -> {
+                        tx.set(
+                            docRef,
+                            mapOf("blackConnected" to true, "blackLastSeenMs" to now),
+                            SetOptions.merge()
+                        )
+                        PieceColor.BLACK
+                    }
+                    blackUid.isNotBlank() -> {
+                        throw IllegalStateException("ROOM_FULL")
+                    }
+                    else -> {
+                        tx.set(
+                            docRef,
+                            mapOf(
+                                "phase" to OnlineRoomPhase.ACTIVE.name,
+                                "blackUid" to uid,
+                                "blackPlayerId" to uid,
+                                "blackName" to preferences.displayName,
+                                "blackCountryCode" to preferences.regionCode,
+                                "blackAvatarUrl" to avatar,
+                                "blackElo" to preferences.localElo,
+                                "blackConnected" to true,
+                                "blackLastSeenMs" to now,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            ),
+                            SetOptions.merge()
+                        )
+                        PieceColor.BLACK
+                    }
+                }
+            }.awaitResult().let { assignedColor ->
+                RoomJoinResult.Success(
                     roomCode = code,
-                    assignedColor = PieceColor.WHITE,
+                    assignedColor = assignedColor,
                     isCloudBacked = true,
                     isPrivateRoom = true
                 )
             }
-            if (blackUid == uid) {
-                docRef.update(mapOf("blackConnected" to true, "blackLastSeenMs" to now)).awaitResult()
-                return RoomJoinResult.Success(
-                    roomCode = code,
-                    assignedColor = PieceColor.BLACK,
-                    isCloudBacked = true,
-                    isPrivateRoom = true
-                )
-            }
-            if (blackUid.isNotBlank()) {
-                return RoomJoinResult.Error("Room \"$code\" is already full.")
-            }
-
-            docRef.set(
-                mapOf(
-                    "phase" to OnlineRoomPhase.ACTIVE.name,
-                    "blackUid" to uid,
-                    "blackName" to preferences.displayName,
-                    "blackCountryCode" to preferences.regionCode,
-                    "blackAvatarUrl" to avatar,
-                    "blackElo" to preferences.localElo,
-                    "blackConnected" to true,
-                    "blackLastSeenMs" to now,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ),
-                SetOptions.merge()
-            ).awaitResult()
-
-            RoomJoinResult.Success(
-                roomCode = code,
-                assignedColor = PieceColor.BLACK,
-                isCloudBacked = true,
-                isPrivateRoom = true
-            )
         } catch (t: Throwable) {
-            Log.w(TAG, "Failed to join Firestore private room: ${t.message}")
-            RoomJoinResult.Error("Unable to join room \"$code\". Please check your connection.")
+            when (t.message) {
+                "NOT_FOUND" -> RoomJoinResult.Error("Room \"$code\" was not found. Double-check the code with your friend.")
+                "ROOM_FINISHED" -> RoomJoinResult.Error("Room \"$code\" has already ended. Ask your friend to create a new room code.")
+                "ROOM_FULL" -> RoomJoinResult.Error("Room \"$code\" is already full.")
+                else -> {
+                    Log.w(TAG, "Failed to join Firestore private room: ${t.message}")
+                    RoomJoinResult.Error("Unable to join room \"$code\". Please check your connection.")
+                }
+            }
         }
     }
 
     /**
      * Checks Firestore `matchmaking_queue` for a waiting human player worldwide with the same
-     * time control. If found, creates a live Firestore match immediately and pairs both players.
+     * time control. If found, claims the ticket atomically inside a Firestore transaction and
+     * pairs both players (queued player = White, joiner = Black).
      */
     suspend fun tryClaimWaitingHumanMatch(
         preferences: UserPreferences,
@@ -420,69 +437,83 @@ class OnlineMatchRepository(
 
             val roomCode = generateRoomCode()
             val initialMillis = timeControl.minutes * 60_000L
-            val peerUid = candidate.getString("uid").orEmpty()
-            val peerName = candidate.getString("displayName").orEmpty().ifBlank { "Global Player" }
-            val peerCountry = candidate.getString("countryCode").orEmpty().ifBlank { "INTL" }
-            val peerAvatar = candidate.getString("avatarUrl").orEmpty()
-            val peerElo = (candidate.getLong("elo") ?: 1200L).toInt()
+            val candidateRef = candidate.reference
+            val matchRef = db.collection(COLLECTION_ONLINE_MATCHES).document(roomCode)
 
-            val matchDoc = mapOf(
-                "roomCode" to roomCode,
-                "timeControlId" to timeControl.id,
-                "phase" to OnlineRoomPhase.ACTIVE.name,
-                "isPrivateRoom" to false,
-                "whiteUid" to peerUid,
-                "whiteName" to peerName,
-                "whiteCountryCode" to peerCountry,
-                "whiteAvatarUrl" to peerAvatar,
-                "whiteElo" to peerElo,
-                "whiteConnected" to true,
-                "whiteLastSeenMs" to now,
-                "blackUid" to myUid,
-                "blackName" to preferences.displayName,
-                "blackCountryCode" to preferences.regionCode,
-                "blackAvatarUrl" to myAvatar,
-                "blackElo" to preferences.localElo,
-                "blackConnected" to true,
-                "blackLastSeenMs" to now,
-                "moveUciList" to emptyList<String>(),
-                "whiteTimeMillis" to initialMillis,
-                "blackTimeMillis" to initialMillis,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            db.collection(COLLECTION_ONLINE_MATCHES).document(roomCode).set(matchDoc).awaitResult()
+            db.runTransaction { tx ->
+                val freshCandidate = tx.get(candidateRef)
+                if (!freshCandidate.exists() || freshCandidate.getString("status") != "WAITING") {
+                    throw IllegalStateException("TICKET_CLAIMED")
+                }
+                val peerUid = freshCandidate.getString("uid").orEmpty()
+                if (peerUid.isBlank() || peerUid == myUid) {
+                    throw IllegalStateException("INVALID_CANDIDATE")
+                }
+                val peerName = freshCandidate.getString("displayName").orEmpty().ifBlank { "Global Player" }
+                val peerCountry = freshCandidate.getString("countryCode").orEmpty().ifBlank { "INTL" }
+                val peerAvatar = freshCandidate.getString("avatarUrl").orEmpty()
+                val peerElo = (freshCandidate.getLong("elo") ?: 1200L).toInt()
 
-            candidate.reference.set(
-                mapOf(
-                    "status" to "MATCHED",
+                val matchDoc = mapOf(
                     "roomCode" to roomCode,
-                    "opponentName" to preferences.displayName,
-                    "opponentCountryCode" to preferences.regionCode,
-                    "opponentElo" to preferences.localElo,
-                    "matchedAtMs" to now
-                ),
-                SetOptions.merge()
-            ).awaitResult()
+                    "timeControlId" to timeControl.id,
+                    "phase" to OnlineRoomPhase.ACTIVE.name,
+                    "isPrivateRoom" to false,
+                    "whiteUid" to peerUid,
+                    "whitePlayerId" to peerUid,
+                    "whiteName" to peerName,
+                    "whiteCountryCode" to peerCountry,
+                    "whiteAvatarUrl" to peerAvatar,
+                    "whiteElo" to peerElo,
+                    "whiteConnected" to true,
+                    "whiteLastSeenMs" to now,
+                    "blackUid" to myUid,
+                    "blackPlayerId" to myUid,
+                    "blackName" to preferences.displayName,
+                    "blackCountryCode" to preferences.regionCode,
+                    "blackAvatarUrl" to myAvatar,
+                    "blackElo" to preferences.localElo,
+                    "blackConnected" to true,
+                    "blackLastSeenMs" to now,
+                    "moveUciList" to emptyList<String>(),
+                    "whiteTimeMillis" to initialMillis,
+                    "blackTimeMillis" to initialMillis,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                tx.set(matchRef, matchDoc)
+                tx.set(
+                    candidateRef,
+                    mapOf(
+                        "status" to "MATCHED",
+                        "roomCode" to roomCode,
+                        "opponentName" to preferences.displayName,
+                        "opponentCountryCode" to preferences.regionCode,
+                        "opponentElo" to preferences.localElo,
+                        "matchedAtMs" to now
+                    ),
+                    SetOptions.merge()
+                )
 
-            GlobalMatchFound(
-                roomCode = roomCode,
-                assignedColor = PieceColor.BLACK,
-                opponentName = peerName,
-                opponentCountryCode = peerCountry,
-                opponentElo = peerElo,
-                isAiFallback = false,
-                isPrivateRoom = false
-            )
+                GlobalMatchFound(
+                    roomCode = roomCode,
+                    assignedColor = PieceColor.BLACK,
+                    opponentName = peerName,
+                    opponentCountryCode = peerCountry,
+                    opponentElo = peerElo,
+                    isAiFallback = false,
+                    isPrivateRoom = false
+                )
+            }.awaitResult()
         } catch (t: Throwable) {
-            Log.w(TAG, "Global matchmaking claim attempt failed: ${t.message}")
+            Log.w(TAG, "Global matchmaking claim attempt skipped: ${t.message}")
             null
         }
     }
 
     /**
      * Enqueues the local player in Firestore `matchmaking_queue` so another worldwide player
-     * can claim and pair with them during the 8-second search window.
+     * can claim and pair with them during the 15-second search window.
      */
     suspend fun enqueueGlobalTicket(
         preferences: UserPreferences,
@@ -550,7 +581,7 @@ class OnlineMatchRepository(
     }
 
     /**
-     * Seamless 8-second matchmaking timeout fallback: pairs the user with a realistic AI Bot
+     * Seamless 15-second matchmaking timeout fallback: pairs the user with a realistic AI Bot
      * opponent (realistic name, country badge, 1150-1300 rating) so the match starts immediately.
      */
     fun createRealisticAiFallbackMatch(
@@ -761,14 +792,14 @@ class OnlineMatchRepository(
             roomCode = getString("roomCode") ?: id,
             timeControlId = getString("timeControlId") ?: TimeControl.RAPID_10_0.id,
             phase = phase,
-            whiteUid = getString("whiteUid").orEmpty(),
+            whiteUid = getString("whiteUid").orEmpty().ifBlank { getString("whitePlayerId").orEmpty() },
             whiteName = getString("whiteName") ?: "White Player",
             whiteCountryCode = getString("whiteCountryCode") ?: "INTL",
             whiteAvatarUrl = getString("whiteAvatarUrl").orEmpty(),
             whiteElo = (getLong("whiteElo") ?: 1200L).toInt(),
             whiteConnected = getBoolean("whiteConnected") ?: true,
             whiteLastSeenMs = getLong("whiteLastSeenMs") ?: 0L,
-            blackUid = getString("blackUid").orEmpty(),
+            blackUid = getString("blackUid").orEmpty().ifBlank { getString("blackPlayerId").orEmpty() },
             blackName = getString("blackName") ?: "Waiting for Opponent...",
             blackCountryCode = getString("blackCountryCode") ?: "INTL",
             blackAvatarUrl = getString("blackAvatarUrl").orEmpty(),

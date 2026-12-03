@@ -113,7 +113,7 @@ fun OnlineMatchScreen(
     onSelectPieceStyle: (PieceStyle) -> Unit,
     onOpenVipPass: () -> Unit = {},
     onToggleSound: (Boolean) -> Unit,
-    onRecordMatchResult: (MatchOutcome, Int, (Int) -> Unit) -> Unit,
+    onRecordMatchResult: (MatchOutcome, Int, String, String, (Int) -> Unit) -> Unit,
     onReportUser: (
         reportedUserId: String,
         reportedDisplayName: String,
@@ -142,6 +142,7 @@ fun OnlineMatchScreen(
     var showReportBlockDialog by rememberSaveable { mutableStateOf(false) }
     var safetyConfirmationMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var micPermissionDeniedHint by rememberSaveable { mutableStateOf(false) }
+    var isExitingWithAd by rememberSaveable { mutableStateOf(false) }
 
     fun hasRecordAudioPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
@@ -181,7 +182,12 @@ fun OnlineMatchScreen(
 
     LaunchedEffect(completedEvent) {
         val event = completedEvent ?: return@LaunchedEffect
-        onRecordMatchResult(event.outcome, event.opponentElo) { delta ->
+        val mode = when {
+            uiState.session?.isAiFallback == true -> "online_ai_fallback"
+            isPrivateRoom || uiState.session?.isPrivateRoom == true -> "friend_room"
+            else -> "online_global"
+        }
+        onRecordMatchResult(event.outcome, event.opponentElo, mode, event.opponentLabel) { delta ->
             onlineViewModel.acknowledgeEloDelta(delta)
         }
     }
@@ -194,13 +200,22 @@ fun OnlineMatchScreen(
     }
 
     fun exitMatchWithOptionalInterstitial() {
+        if (isExitingWithAd) return
         if (uiState.isMatchOver) {
+            isExitingWithAd = true
             UnityAdsManager.showPostMatchInterstitial(hostActivity) {
-                onlineViewModel.leaveAndResignIfActive(onExitMatch)
+                onlineViewModel.leaveAndResignIfActive {
+                    isExitingWithAd = false
+                    onExitMatch()
+                }
             }
         } else {
             onlineViewModel.leaveAndResignIfActive(onExitMatch)
         }
+    }
+
+    BackHandler(enabled = uiState.isMatchOver) {
+        exitMatchWithOptionalInterstitial()
     }
 
     fun handleBackAction() {
@@ -1000,20 +1015,32 @@ private fun OnlineMatchStatusCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    val mySideLabel = if (uiState.myColor == PieceColor.WHITE) "White" else "Black"
+                    val isMyTurn = uiState.gameState.activeColor == uiState.myColor
+                    val activeSideLabel = if (uiState.gameState.activeColor == PieceColor.WHITE) "White" else "Black"
                     Text(
                         text = when {
                             isOver -> uiState.matchEndSummaryOverride ?: uiState.gameState.status.displaySummary()
-                            isCheck -> "Check! ${if (uiState.gameState.activeColor == PieceColor.WHITE) "White" else "Black"} to respond"
-                            else -> "${if (uiState.gameState.activeColor == PieceColor.WHITE) "White" else "Black"} to Move"
+                            isCheck && isMyTurn -> "Check! Your Turn ($mySideLabel)"
+                            isCheck -> "Check! Opponent ($activeSideLabel) to respond"
+                            isMyTurn -> "Your Turn ($mySideLabel)"
+                            else -> "Opponent's Turn ($activeSideLabel)"
                         },
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         color = when {
                             isOver -> PureWhite
                             isCheck -> RoyalError
+                            isMyTurn -> RoyalBlue
                             else -> MaterialTheme.colorScheme.onSurface
                         }
                     )
-                    if (isOver && uiState.lastRecordedEloDelta != null) {
+                    if (!isOver) {
+                        Text(
+                            text = "You play as $mySideLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (uiState.lastRecordedEloDelta != null) {
                         val sign = if (uiState.lastRecordedEloDelta >= 0) "+" else ""
                         Text(
                             text = "Rating Update: $sign${uiState.lastRecordedEloDelta} ELO",

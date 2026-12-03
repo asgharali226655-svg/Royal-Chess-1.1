@@ -67,6 +67,7 @@ class HybridAuthRepository(
             val resolvedName = firebaseUser?.displayName?.takeIf { it.isNotBlank() }
                 ?: cleanEmail.substringBefore("@").replaceFirstChar { it.uppercase() }
             localPreferences.syncAuthenticatedCloudSession(
+                uid = firebaseUser?.uid.orEmpty(),
                 displayName = resolvedName,
                 email = firebaseUser?.email ?: cleanEmail
             )
@@ -99,6 +100,7 @@ class HybridAuthRepository(
                 runCatching { firebaseUser.updateProfile(profileUpdate).awaitResult() }
             }
             localPreferences.syncAuthenticatedCloudSession(
+                uid = firebaseUser?.uid.orEmpty(),
                 displayName = cleanName.ifBlank { cleanEmail.substringBefore("@") },
                 email = firebaseUser?.email ?: cleanEmail
             )
@@ -143,7 +145,7 @@ class HybridAuthRepository(
                         val credential = EmailAuthProvider.getCredential(email, confirmPassword)
                         user.reauthenticate(credential).awaitResult()
                     }
-                    // Permanently remove Storage profile photo, Firestore profile/matches/leaderboard, then Auth user
+                    // Permanently clear Firestore avatar fields, profile/matches/leaderboard, then delete Auth user
                     avatarRepository.deleteAvatar(uid)
                     cloudSyncRepository.deleteUserCloudData(uid)
                     user.delete().awaitResult()

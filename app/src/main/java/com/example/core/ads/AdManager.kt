@@ -2,6 +2,10 @@ package com.example.core.ads
 
 import android.app.Activity
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -28,7 +32,11 @@ object AdManager {
 
     private val initialized = AtomicBoolean(false)
     private val isLoadingInterstitial = AtomicBoolean(false)
+    private val networkObserverRegistered = AtomicBoolean(false)
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var storedAppContext: Context? = null
 
     @Volatile
     private var postMatchInterstitial: InterstitialAd? = null
@@ -51,12 +59,14 @@ object AdManager {
     }
 
     /**
-     * Initializes Google Mobile Ads cleanly once on app startup and begins preloading
-     * the post-match interstitial ad. Safe to call multiple times.
+     * Initializes Google Mobile Ads cleanly once on app startup and registers a connectivity
+     * observer so interstitials preload automatically whenever internet becomes available.
      */
     fun initialize(context: Context) {
-        if (!initialized.compareAndSet(false, true)) return
         val appContext = context.applicationContext
+        storedAppContext = appContext
+        registerNetworkObserver(appContext)
+        if (!initialized.compareAndSet(false, true)) return
         try {
             MobileAds.initialize(appContext) {
                 _isSdkReady.value = true
@@ -66,6 +76,33 @@ object AdManager {
         } catch (t: Throwable) {
             Log.w(TAG, "MobileAds initialization unavailable on this device: ${t.message}")
             initialized.set(false)
+        }
+    }
+
+    private fun registerNetworkObserver(appContext: Context) {
+        if (!networkObserverRegistered.compareAndSet(false, true)) return
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: run {
+            networkObserverRegistered.set(false)
+            return
+        }
+        runCatching {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    val ctx = storedAppContext ?: return
+                    mainHandler.post {
+                        if (!initialized.get()) {
+                            initialize(ctx)
+                        } else if (_isSdkReady.value && !isVipAdFree && postMatchInterstitial == null) {
+                            preloadPostMatchInterstitial(ctx)
+                        }
+                    }
+                }
+            })
+        }.onFailure {
+            networkObserverRegistered.set(false)
         }
     }
 

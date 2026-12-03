@@ -1,5 +1,12 @@
 package com.example.core.ads
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -18,6 +25,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,8 +96,37 @@ fun RoyalBannerAdSlot(
 
     if (adView == null) return
 
+    val currentVipAdFree by rememberUpdatedState(isVipAdFree)
+
     DisposableEffect(adView) {
+        val mainHandler = Handler(Looper.getMainLooper())
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val networkCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                mainHandler.post {
+                    if (!adLoaded && !currentVipAdFree && !AdManager.isVipAdFree) {
+                        AdManager.initialize(context)
+                        runCatching { adView.loadAd(AdRequest.Builder().build()) }
+                    }
+                }
+            }
+        }
+        val registered = if (cm != null) {
+            runCatching {
+                val req = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm.registerNetworkCallback(req, networkCallback)
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+
         onDispose {
+            if (registered && cm != null) {
+                runCatching { cm.unregisterNetworkCallback(networkCallback) }
+            }
             try {
                 adView.destroy()
             } catch (_: Throwable) {

@@ -65,20 +65,17 @@ class FirestoreCloudSyncRepository(
         val uid = authRepository.currentCloudUid() ?: return
         if (!preferences.isLoggedIn) return
 
-        val extractedBase64 = ProfileAvatarRepository.extractBase64(preferences.avatarUrl)
-        val cloudAvatar = when {
-            extractedBase64.isNotBlank() -> ProfileAvatarRepository.toDataUri(extractedBase64)
-            preferences.avatarUrl.startsWith("http") -> preferences.avatarUrl
-            else -> ""
-        }
+        val cloudAvatar = ProfileAvatarRepository.normalizeAvatarForCloud(preferences.avatarUrl)
+        val rawBase64 = ProfileAvatarRepository.extractRawBase64(cloudAvatar)
 
         val profile = CloudUserProfile(
             uid = uid,
             displayName = preferences.displayName,
             email = preferences.authEmail,
             regionCode = preferences.regionCode,
+            avatarBase64 = rawBase64,
+            photoUrl = cloudAvatar,
             avatarUrl = cloudAvatar,
-            photoBase64 = extractedBase64,
             gamesPlayed = preferences.gamesPlayed,
             gamesWon = preferences.gamesWon,
             gamesDrawn = preferences.gamesDrawn,
@@ -94,8 +91,13 @@ class FirestoreCloudSyncRepository(
         val leaderboardDoc = buildMap<String, Any> {
             put("displayName", preferences.displayName)
             put("regionCode", preferences.regionCode)
-            if (cloudAvatar.isNotBlank()) put("avatarUrl", cloudAvatar)
-            if (extractedBase64.isNotBlank()) put("photoBase64", extractedBase64)
+            if (cloudAvatar.isNotBlank()) {
+                put("avatarUrl", cloudAvatar)
+                put("photoUrl", cloudAvatar)
+                if (rawBase64.isNotBlank()) {
+                    put("avatarBase64", rawBase64)
+                }
+            }
             put("elo", preferences.localElo)
             put("gamesPlayed", preferences.gamesPlayed)
             put("gamesWon", preferences.gamesWon)
@@ -129,12 +131,20 @@ class FirestoreCloudSyncRepository(
             val snap = db.collection(COLLECTION_USERS).document(uid).get().awaitResult()
             if (!snap.exists()) return@runCatching null
             val parsed = snap.toObject(CloudUserProfile::class.java) ?: return@runCatching null
-            val rawPhotoBase64 = snap.getString("photoBase64").orEmpty()
-            if (parsed.photoBase64.isBlank() && rawPhotoBase64.isNotBlank()) {
-                parsed.copy(photoBase64 = rawPhotoBase64)
-            } else {
-                parsed
-            }
+            val normalizedAvatar = ProfileAvatarRepository.normalizeAvatarForCloud(
+                snap.getString("avatarUrl"),
+                snap.getString("photoUrl"),
+                snap.getString("avatarBase64"),
+                parsed.avatarUrl,
+                parsed.photoUrl,
+                parsed.avatarBase64
+            )
+            val rawBase64 = ProfileAvatarRepository.extractRawBase64(normalizedAvatar)
+            parsed.copy(
+                avatarBase64 = rawBase64,
+                photoUrl = normalizedAvatar,
+                avatarUrl = normalizedAvatar
+            )
         }.onFailure { error ->
             Log.w(TAG, "Failed to fetch cloud profile: ${error.message}")
         }.getOrNull()
@@ -275,12 +285,11 @@ class FirestoreCloudSyncRepository(
 
     private fun DocumentSnapshot.toLeaderboardEntry(currentUid: String?): LeaderboardEntry? {
         val name = getString("displayName")?.takeIf { it.isNotBlank() } ?: return null
-        val base64 = getString("photoBase64")?.takeIf { it.isNotBlank() }
-        val resolvedAvatar = if (!base64.isNullOrBlank()) {
-            ProfileAvatarRepository.toDataUri(base64)
-        } else {
-            getString("avatarUrl") ?: ""
-        }
+        val resolvedAvatar = ProfileAvatarRepository.normalizeAvatarForCloud(
+            getString("avatarUrl"),
+            getString("photoUrl"),
+            getString("avatarBase64")
+        )
         return LeaderboardEntry(
             uid = id,
             displayName = name,

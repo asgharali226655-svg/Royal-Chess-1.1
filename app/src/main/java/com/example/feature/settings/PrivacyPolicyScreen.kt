@@ -188,7 +188,7 @@ fun PrivacyPolicyScreen(
                 PolicyCard(
                     icon = Icons.Rounded.PhotoLibrary,
                     title = "2. Profile Photos & Zero-Permission Picker",
-                    body = "Royal Chess uses the system Android Photo Picker so you never have to grant broad storage or gallery permissions (READ_EXTERNAL_STORAGE / READ_MEDIA_IMAGES are never requested). Only the single image you explicitly select is resized to 150×150 JPEG (under 50KB) and stored in your Cloud Firestore profile document (photoBase64) so your avatar persists across logouts and devices."
+                    body = "Royal Chess uses the system Android Photo Picker so you never have to grant broad storage or gallery permissions (READ_EXTERNAL_STORAGE / READ_MEDIA_IMAGES are never requested). Only the single image you explicitly select is cropped and compressed into a compact 200x200 JPEG Base64 string and saved directly in your Cloud Firestore profile document (avatarBase64 / avatarUrl) so your avatar persists across restarts and devices."
                 )
 
                 PolicyCard(
@@ -206,13 +206,13 @@ fun PrivacyPolicyScreen(
                 PolicyCard(
                     icon = Icons.Rounded.Policy,
                     title = "5. Advertising (Unity Ads & Google AdMob)",
-                    body = "Royal Chess integrates Unity Ads (post-match interstitial and opt-in rewarded video ads for +50 Royal Coins) and Google AdMob (non-intrusive banners) that never obstruct active gameplay. Ad networks may process your device's Advertising ID, IP address, and ad diagnostics according to their privacy policies. Royal VIP Pass removes banner and interstitial ads. You can reset or opt out of personalized ads in Android Settings > Privacy > Ads."
+                    body = "Royal Chess integrates Unity Ads (post-match interstitial and opt-in rewarded video ads for +25 Royal Coins) and Google AdMob (non-intrusive banners) that never obstruct active gameplay. Ad networks may process your device's Advertising ID, IP address, and ad diagnostics according to their privacy policies. Royal VIP Pass removes banner and interstitial ads. You can reset or opt out of personalized ads in Android Settings > Privacy > Ads."
                 )
 
                 PolicyCard(
                     icon = Icons.Rounded.DeleteForever,
                     title = "6. Account Deletion & Data Retention",
-                    body = "You have full control over your data. Tap 'Delete Account' in Settings or Profile at any time to permanently delete your Firebase Authentication account, Cloud Firestore user profile (including photoBase64), match records, Leaderboard entry, and all local preferences and cached files on your device."
+                    body = "You have full control over your data. Tap 'Delete Account' in Settings or Profile at any time to permanently delete your Firebase Authentication account, Cloud Firestore user profile and avatar, match records, Leaderboard entry, and all local preferences on your device."
                 )
 
                 PolicyCard(

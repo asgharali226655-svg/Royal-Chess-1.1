@@ -34,6 +34,7 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -145,6 +146,7 @@ fun RoyalChessApp(
 ) {
     val context = LocalContext.current
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
+    val isPrefsLoaded by viewModel.isLoaded.collectAsStateWithLifecycle()
     val authError by viewModel.authError.collectAsStateWithLifecycle()
     val isAuthBusy by viewModel.isAuthBusy.collectAsStateWithLifecycle()
     val isAvatarUploading by viewModel.isAvatarUploading.collectAsStateWithLifecycle()
@@ -248,6 +250,7 @@ fun RoyalChessApp(
                         navController = navController,
                         viewModel = viewModel,
                         preferences = preferences,
+                        isPrefsLoaded = isPrefsLoaded,
                         authError = authError,
                         isAuthBusy = isAuthBusy,
                         isAvatarUploading = isAvatarUploading,
@@ -325,6 +328,7 @@ fun RoyalChessApp(
                         navController = navController,
                         viewModel = viewModel,
                         preferences = preferences,
+                        isPrefsLoaded = isPrefsLoaded,
                         authError = authError,
                         isAuthBusy = isAuthBusy,
                         isAvatarUploading = isAvatarUploading,
@@ -417,6 +421,7 @@ private fun RoyalChessNavHost(
     navController: NavHostController,
     viewModel: RoyalChessViewModel,
     preferences: UserPreferences,
+    isPrefsLoaded: Boolean,
     authError: String?,
     isAuthBusy: Boolean,
     isAvatarUploading: Boolean,
@@ -442,8 +447,9 @@ private fun RoyalChessNavHost(
         exitTransition = { fadeOut(animationSpec = tween(180)) }
     ) {
         composable(RoyalChessRoutes.SPLASH) {
-            SplashScreen(
-                onSplashFinished = {
+            var splashFinished by rememberSaveable { mutableStateOf(false) }
+            LaunchedEffect(splashFinished, isPrefsLoaded, preferences.hasCompletedAuthGate) {
+                if (splashFinished && isPrefsLoaded) {
                     val target = if (preferences.hasCompletedAuthGate) {
                         RoyalChessRoutes.HOME
                     } else {
@@ -453,6 +459,11 @@ private fun RoyalChessNavHost(
                         popUpTo(RoyalChessRoutes.SPLASH) { inclusive = true }
                         launchSingleTop = true
                     }
+                }
+            }
+            SplashScreen(
+                onSplashFinished = {
+                    splashFinished = true
                 }
             )
         }
@@ -545,7 +556,15 @@ private fun RoyalChessNavHost(
                 onSelectPieceStyle = viewModel::setPieceStyle,
                 onOpenVipPass = onOpenVipPass,
                 onToggleSound = viewModel::setSoundEnabled,
-                onRecordMatchResult = viewModel::recordMatchResult,
+                onRecordMatchResult = { outcome, opponentElo, mode, opponentLabel, onDelta ->
+                    viewModel.recordMatchResult(
+                        outcome = outcome,
+                        opponentElo = opponentElo,
+                        modeOverride = mode,
+                        opponentLabelOverride = opponentLabel,
+                        onEloDeltaCalculated = onDelta
+                    )
+                },
                 onReportUser = { targetId, targetName, reason, details, matchRoom, alsoBlock, onComplete ->
                     viewModel.reportUser(
                         reportedUserId = targetId,
@@ -574,7 +593,13 @@ private fun RoyalChessNavHost(
                 onSelectPieceStyle = viewModel::setPieceStyle,
                 onOpenVipPass = onOpenVipPass,
                 onToggleSound = viewModel::setSoundEnabled,
-                onRecordMatchResult = viewModel::recordMatchResult,
+                onRecordMatchResult = { outcome, opponentElo, onDelta ->
+                    viewModel.recordMatchResult(
+                        outcome = outcome,
+                        opponentElo = opponentElo,
+                        onEloDeltaCalculated = onDelta
+                    )
+                },
                 onNavigateBack = { navController.popBackStack() }
             )
         }
@@ -627,6 +652,7 @@ private fun RoyalChessNavHost(
                 avatarFeedback = avatarFeedback,
                 isDeletingAccount = isDeletingAccount,
                 accountActionError = accountActionError,
+                onRefreshProfile = viewModel::refreshCloudProfile,
                 onUploadAvatar = viewModel::uploadProfileAvatar,
                 onUploadAvatarFile = viewModel::uploadProfileAvatarFile,
                 onAvatarReadError = viewModel::reportAvatarSelectionError,
