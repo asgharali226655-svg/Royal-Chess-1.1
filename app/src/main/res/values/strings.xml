@@ -1,0 +1,120 @@
+<resources>
+    <string name="app_name">Royal Chess</string>
+    <string name="brand_wordmark">ROYAL CHESS</string>
+    <string name="brand_tagline">ELEVATE EVERY MOVE</string>
+    <string name="stage_foundation_badge">STAGE 1 • FOUNDATION</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_play_online">Play Online</string>
+    <string name="nav_play_offline">Play Offline</string>
+    <string name="nav_daily_puzzle">Daily Puzzle</string>
+    <string name="nav_learn_chess">Learn Chess</string>
+    <string name="nav_leaderboard">Leaderboard</string>
+    <string name="nav_profile">Profile</string>
+    <string name="nav_settings">Settings</string>
+    <string name="cd_navigate_back">Navigate back</string>
+    <string name="cd_royal_knight_logo">Royal Chess crowned white knight emblem</string>
+    <string name="cd_hero_chessboard">Royal Chess marble and royal blue chessboard</string>
+    <string name="cd_open_settings">Open Settings</string>
+    <string name="cd_open_profile">Open Profile</string>
+
+    <!-- Splash -->
+    <string name="splash_preparing_board">Preparing the Royal Board</string>
+    <string name="splash_tap_to_enter">Tap anywhere to enter</string>
+
+    <!-- Home -->
+    <string name="home_welcome_prefix">Welcome,</string>
+    <string name="home_hero_title">Command the Board</string>
+    <string name="home_hero_subtitle">A clean, extensible chess architecture built for offline mastery, daily tactics, and worldwide play.</string>
+    <string name="home_section_play">Game Modes</string>
+    <string name="home_section_train_compete">Train &amp; Compete</string>
+    <string name="home_section_account">Player &amp; Board</string>
+
+    <string name="card_play_online_subtitle">Time controls &amp; multiplayer foundation</string>
+    <string name="card_play_offline_subtitle">Board setup, engine &amp; pass-and-play</string>
+    <string name="card_daily_puzzle_subtitle">Tactical position board preview</string>
+    <string name="card_learn_chess_subtitle">Interactive piece movement guide</string>
+    <string name="card_leaderboard_subtitle">Global ELO divisions architecture</string>
+    <string name="card_profile_subtitle">Local identity &amp; player readiness</string>
+    <string name="card_settings_subtitle">Board themes, coordinates &amp; controls</string>
+
+    <string name="badge_active">ACTIVE</string>
+    <string name="badge_setup_ready">SETUP READY</string>
+    <string name="badge_preview">PREVIEW</string>
+    <string name="badge_stage_2">STAGE 2</string>
+    <string name="badge_stage_3">STAGE 3</string>
+    <string name="badge_local">LOCAL</string>
+
+    <!-- Play Online -->
+    <string name="online_title">Play Online</string>
+    <string name="online_subtitle">Multiplayer Arena Architecture</string>
+    <string name="online_preferred_clock">Preferred Time Control</string>
+    <string name="online_clock_saved_hint">Saved to your local preferences for future matchmaking.</string>
+    <string name="online_roadmap_title">Multiplayer Coming in Stage 3</string>
+    <string name="online_roadmap_body">Online matchmaking, live server clocks, and verified ELO ratings are not active in this Stage 1 foundation build. Your preferred time control is saved locally so you are ready when live play launches.</string>
+
+    <!-- Play Offline -->
+    <string name="offline_title">Play Offline</string>
+    <string name="offline_subtitle">Board &amp; Match Setup</string>
+    <string name="offline_mode_label">Planned Offline Mode</string>
+    <string name="offline_side_label">Preferred Side</string>
+    <string name="offline_board_preview_title">Starting Position Preview</string>
+    <string name="offline_board_tap_hint">Tap any square to inspect algebraic coordinates and piece placement.</string>
+    <string name="offline_roadmap_title">Chess Engine Scheduled for Stage 2</string>
+    <string name="offline_roadmap_body">Full legal move execution, check/checkmate validation, and offline AI difficulty tiers will connect directly to this board foundation in the next stage.</string>
+
+    <!-- Daily Puzzle -->
+    <string name="puzzle_title">Daily Puzzle</string>
+    <string name="puzzle_subtitle">Tactical Board Showcase</string>
+    <string name="puzzle_showcase_label">SAMPLE TACTICAL POSITION • BACK-RANK PATTERN</string>
+    <string name="puzzle_showcase_desc">White to move. Inspect how the rook on d1 controls the open d-file toward the undefended back rank.</string>
+    <string name="puzzle_toggle_highlight">Highlight Key Square (d8)</string>
+    <string name="puzzle_roadmap_title">Automated Daily Puzzles Coming in Stage 2</string>
+    <string name="puzzle_roadmap_body">Live daily tactical puzzles, interactive move verification, and streak history will activate once the chess move validation engine is integrated.</string>
+
+    <!-- Learn Chess -->
+    <string name="learn_title">Learn Chess</string>
+    <string name="learn_subtitle">Interactive Piece Movement Guide</string>
+    <string name="learn_select_piece">Select a Chess Piece</string>
+    <string name="learn_board_hint">Tap any square on the board to reposition the selected piece and inspect its reach.</string>
+    <string name="learn_roadmap_title">Guided Lessons &amp; Openings Ahead</string>
+    <string name="learn_roadmap_body">Interactive checkmate drills, opening repertoire trainers, and endgame scenarios will expand this learning hub in upcoming stages.</string>
+
+    <!-- Leaderboard -->
+    <string name="leaderboard_title">Leaderboard</string>
+    <string name="leaderboard_subtitle">Worldwide Rankings</string>
+    <string name="leaderboard_empty_title">Global Rankings Not Yet Active</string>
+    <string name="leaderboard_empty_body">Verified worldwide leaderboards will populate automatically once Online Multiplayer and rated matches launch in Stage 3. No placeholder rankings are shown.</string>
+
+    <!-- Profile -->
+    <string name="profile_title">Profile</string>
+    <string name="profile_subtitle">Local Player Identity</string>
+    <string name="profile_edit_button">Edit Profile</string>
+    <string name="profile_dialog_title">Edit Local Profile</string>
+    <string name="profile_name_label">Display Name</string>
+    <string name="profile_region_label">Region / Country Code</string>
+    <string name="profile_save">Save</string>
+    <string name="profile_cancel">Cancel</string>
+    <string name="profile_stat_games">Games</string>
+    <string name="profile_stat_rating">Rating</string>
+    <string name="profile_stat_puzzles">Puzzles</string>
+    <string name="profile_unrated">Unrated</string>
+    <string name="profile_local_notice">Stored locally on this device in Stage 1. Cloud accounts, match history sync, and verified global ratings will be introduced with Online Multiplayer.</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_subtitle">Board &amp; Experience</string>
+    <string name="settings_board_theme">Board Theme</string>
+    <string name="settings_gameplay_prefs">Board &amp; Feedback Preferences</string>
+    <string name="settings_show_coordinates">Show Board Coordinates</string>
+    <string name="settings_show_coordinates_desc">Display algebraic files (a–h) and ranks (1–8)</string>
+    <string name="settings_legal_hints">Legal Move Indicators</string>
+    <string name="settings_legal_hints_desc">Highlight reachable squares on the board</string>
+    <string name="settings_sound_effects">Sound Effects</string>
+    <string name="settings_sound_effects_desc">Audio cues for future moves and captures</string>
+    <string name="settings_haptics">Haptic Feedback</string>
+    <string name="settings_haptics_desc">Subtle tactile response on board interactions</string>
+    <string name="settings_about_title">About ROYAL CHESS</string>
+    <string name="settings_about_body">Version 1.0 • Stage 1 Foundation. Built natively with Kotlin, Jetpack Compose, Material 3, and Jetpack DataStore.</string>
+</resources>

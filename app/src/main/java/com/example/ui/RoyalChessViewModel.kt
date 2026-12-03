@@ -1,0 +1,731 @@
+package com.example.ui
+
+import android.app.Activity
+import android.app.Application
+import android.net.Uri
+import androidx.compose.runtime.Immutable
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.core.ads.AdManager
+import com.example.core.ads.UnityAdsManager
+import com.example.core.billing.BillingManager
+import com.example.core.billing.BillingUiState
+import com.example.core.chess.engine.AiDifficulty
+import com.example.core.chess.model.BoardTheme
+import com.example.core.chess.model.OfflineOpponentMode
+import com.example.core.chess.model.PieceColor
+import com.example.core.chess.model.PieceStyle
+import com.example.core.chess.model.PreferredSide
+import com.example.core.chess.model.TimeControl
+import com.example.data.firebase.AuthRepository
+import com.example.data.firebase.AvatarUploadResult
+import com.example.data.firebase.CloudSyncRepository
+import com.example.data.firebase.FeedbackCategory
+import com.example.data.firebase.FeedbackSubmitResult
+import com.example.data.firebase.FirebaseAvailability
+import com.example.data.firebase.FirestoreCloudSyncRepository
+import com.example.data.firebase.GlobalMatchFound
+import com.example.data.firebase.HybridAuthRepository
+import com.example.data.firebase.LeaderboardUiState
+import com.example.data.firebase.OnlineMatchRepository
+import com.example.data.firebase.ProfileAvatarRepository
+import com.example.data.firebase.RoomJoinResult
+import com.example.data.firebase.UserFeedbackRepository
+import com.example.data.firebase.UserReportReason
+import com.example.data.firebase.UserReportResult
+import com.example.data.firebase.UserSafetyRepository
+import com.example.data.preferences.AuthResult
+import com.example.data.preferences.LessonRewardResult
+import com.example.data.preferences.MatchOutcome
+import com.example.data.preferences.PuzzleRewardResult
+import com.example.data.preferences.ThemeUnlockResult
+import com.example.data.preferences.UserPreferences
+import com.example.data.preferences.UserPreferencesRepository
+import java.io.File
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+@Immutable
+data class GlobalMatchmakingUiState(
+    val isSearching: Boolean = false,
+    val remainingSeconds: Int = OnlineMatchRepository.GLOBAL_MATCHMAKING_TIMEOUT_SECONDS,
+    val statusMessage: String = "",
+    val matchedOpponentName: String? = null,
+    val matchedOpponentCountry: String? = null,
+    val matchedOpponentElo: Int? = null
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class RoyalChessViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val preferencesRepository = UserPreferencesRepository(application)
+    private val authRepository: AuthRepository = HybridAuthRepository(application, preferencesRepository)
+    private val cloudSyncRepository: CloudSyncRepository = FirestoreCloudSyncRepository(application, authRepository)
+    private val avatarRepository = ProfileAvatarRepository(application, authRepository)
+    private val onlineMatchRepository = OnlineMatchRepository(application, authRepository)
+    private val userSafetyRepository = UserSafetyRepository(application, authRepository)
+    private val userFeedbackRepository = UserFeedbackRepository(application, authRepository)
+    private val billingManager = BillingManager(application) { isActive, productId ->
+        applyVipEntitlement(isActive = isActive, productId = productId)
+    }
+
+    val isCloudSyncConfigured: Boolean
+        get() = FirebaseAvailability.isConfigured(getApplication())
+
+    val billingState: StateFlow<BillingUiState> = billingManager.state
+
+    private val _isSubmittingFeedback = MutableStateFlow(false)
+    val isSubmittingFeedback: StateFlow<Boolean> = _isSubmittingFeedback.asStateFlow()
+
+    private val _isLoaded = MutableStateFlow(false)
+    val isLoaded: StateFlow<Boolean> = _isLoaded.asStateFlow()
+
+    val preferences: StateFlow<UserPreferences> = preferencesRepository.userPreferencesFlow
+        .onEach { prefs ->
+            _isLoaded.value = true
+            AdManager.setVipAdFree(prefs.isVipActive)
+            UnityAdsManager.setVipAdFree(prefs.isVipActive)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = UserPreferences()
+        )
+
+    init {
+        billingManager.connectAndSync()
+        // Hydrate photoBase64, ELO, and Royal Coins from Firestore on app startup for signed-in users
+        viewModelScope.launch {
+            if (authRepository.currentCloudUid() != null) {
+                syncProfileAfterAuth()
+            }
+        }
+    }
+
+    private val _selectedLeaderboardDivision = MutableStateFlow("Rapid")
+    val selectedLeaderboardDivision: StateFlow<String> = _selectedLeaderboardDivision.asStateFlow()
+
+    val leaderboardState: StateFlow<LeaderboardUiState> = combine(
+        _selectedLeaderboardDivision,
+        preferences
+    ) { division, prefs -> division to prefs }
+        .flatMapLatest { (division, prefs) ->
+            cloudSyncRepository.observeLeaderboard(division = division, localPreferences = prefs)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = LeaderboardUiState()
+        )
+
+    private val _authError = MutableStateFlow<String?>(null)
+    val authError: StateFlow<String?> = _authError.asStateFlow()
+
+    private val _isAuthBusy = MutableStateFlow(false)
+    val isAuthBusy: StateFlow<Boolean> = _isAuthBusy.asStateFlow()
+
+    private val _isAvatarUploading = MutableStateFlow(false)
+    val isAvatarUploading: StateFlow<Boolean> = _isAvatarUploading.asStateFlow()
+
+    private val _avatarFeedback = MutableStateFlow<String?>(null)
+    val avatarFeedback: StateFlow<String?> = _avatarFeedback.asStateFlow()
+
+    private val _isDeletingAccount = MutableStateFlow(false)
+    val isDeletingAccount: StateFlow<Boolean> = _isDeletingAccount.asStateFlow()
+
+    private val _accountActionError = MutableStateFlow<String?>(null)
+    val accountActionError: StateFlow<String?> = _accountActionError.asStateFlow()
+
+    private val _friendRoomBusy = MutableStateFlow(false)
+    val friendRoomBusy: StateFlow<Boolean> = _friendRoomBusy.asStateFlow()
+
+    private val _friendRoomError = MutableStateFlow<String?>(null)
+    val friendRoomError: StateFlow<String?> = _friendRoomError.asStateFlow()
+
+    private val _generatedFriendRoomCode = MutableStateFlow<String?>(null)
+    val generatedFriendRoomCode: StateFlow<String?> = _generatedFriendRoomCode.asStateFlow()
+
+    private val _globalMatchmakingState = MutableStateFlow(GlobalMatchmakingUiState())
+    val globalMatchmakingState: StateFlow<GlobalMatchmakingUiState> = _globalMatchmakingState.asStateFlow()
+
+    private var matchmakingJob: Job? = null
+    private var friendRoomWatcherJob: Job? = null
+    private var activeQueueTicketId: String? = null
+
+    fun selectLeaderboardDivision(division: String) {
+        _selectedLeaderboardDivision.value = division
+    }
+
+    fun clearAuthError() {
+        _authError.value = null
+    }
+
+    fun clearAccountActionError() {
+        _accountActionError.value = null
+    }
+
+    fun clearFriendRoomDialogState() {
+        friendRoomWatcherJob?.cancel()
+        friendRoomWatcherJob = null
+        _friendRoomError.value = null
+        _generatedFriendRoomCode.value = null
+    }
+
+    fun createFriendRoom(
+        onFriendJoined: (roomCode: String, assignedColor: PieceColor, isPrivateRoom: Boolean) -> Unit = { _, _, _ -> }
+    ) {
+        viewModelScope.launch {
+            _friendRoomBusy.value = true
+            _friendRoomError.value = null
+            friendRoomWatcherJob?.cancel()
+            val prefs = preferencesRepository.userPreferencesFlow.first()
+            when (val result = onlineMatchRepository.createFriendRoom(prefs, prefs.defaultTimeControl)) {
+                is RoomJoinResult.Success -> {
+                    _generatedFriendRoomCode.value = result.roomCode
+                    if (result.isCloudBacked) {
+                        friendRoomWatcherJob = viewModelScope.launch {
+                            onlineMatchRepository.observePrivateRoomActivated(result.roomCode)
+                                .first { it }
+                            clearFriendRoomDialogState()
+                            onFriendJoined(result.roomCode, PieceColor.WHITE, true)
+                        }
+                    }
+                }
+                is RoomJoinResult.Error -> {
+                    _friendRoomError.value = result.message
+                }
+            }
+            _friendRoomBusy.value = false
+        }
+    }
+
+    fun joinFriendRoom(
+        code: String,
+        onJoined: (roomCode: String, assignedColor: PieceColor, isPrivateRoom: Boolean) -> Unit
+    ) {
+        viewModelScope.launch {
+            _friendRoomBusy.value = true
+            _friendRoomError.value = null
+            val prefs = preferencesRepository.userPreferencesFlow.first()
+            when (val result = onlineMatchRepository.joinFriendRoom(code, prefs)) {
+                is RoomJoinResult.Success -> {
+                    _friendRoomBusy.value = false
+                    clearFriendRoomDialogState()
+                    onJoined(result.roomCode, result.assignedColor, result.isPrivateRoom)
+                }
+                is RoomJoinResult.Error -> {
+                    _friendRoomBusy.value = false
+                    _friendRoomError.value = result.message
+                }
+            }
+        }
+    }
+
+    /**
+     * Global Online Matchmaking via Cloud Firestore with an 8-second automatic AI Bot fallback
+     * so players start playing immediately without waiting indefinitely.
+     */
+    fun startGlobalMatchmaking(
+        onMatchReady: (roomCode: String, assignedColor: PieceColor, isPrivateRoom: Boolean) -> Unit
+    ) {
+        if (_globalMatchmakingState.value.isSearching) return
+        matchmakingJob?.cancel()
+
+        matchmakingJob = viewModelScope.launch {
+            val prefs = preferencesRepository.userPreferencesFlow.first()
+            val timeControl = prefs.defaultTimeControl
+            val timeoutSec = OnlineMatchRepository.GLOBAL_MATCHMAKING_TIMEOUT_SECONDS
+            val isCloud = onlineMatchRepository.isCloudOnlineEnabled
+
+            _globalMatchmakingState.value = GlobalMatchmakingUiState(
+                isSearching = true,
+                remainingSeconds = timeoutSec,
+                statusMessage = if (isCloud) {
+                    "Searching global players (${timeControl.category} ${timeControl.label})..."
+                } else {
+                    "Searching Global Arena (${timeControl.category} ${timeControl.label})..."
+                }
+            )
+
+            // Step 1: Check Firestore immediately for a waiting human opponent worldwide
+            val immediateHuman = onlineMatchRepository.tryClaimWaitingHumanMatch(prefs, timeControl)
+            if (immediateHuman != null) {
+                finalizeGlobalMatch(immediateHuman, onMatchReady)
+                return@launch
+            }
+
+            // Step 2: Enqueue our ticket in Firestore and listen while counting down 15 seconds
+            val ticketId = onlineMatchRepository.enqueueGlobalTicket(prefs, timeControl)
+            activeQueueTicketId = ticketId
+
+            var matchedHuman: GlobalMatchFound? = null
+            val listenerJob = if (ticketId != null) {
+                launch {
+                    matchedHuman = onlineMatchRepository.observeGlobalQueueTicket(ticketId)
+                        .filterNotNull()
+                        .first()
+                }
+            } else {
+                null
+            }
+
+            for (sec in timeoutSec downTo 1) {
+                if (matchedHuman != null) break
+                _globalMatchmakingState.value = GlobalMatchmakingUiState(
+                    isSearching = true,
+                    remainingSeconds = sec,
+                    statusMessage = if (isCloud) {
+                        "Matching with players near ${prefs.localElo} ELO..."
+                    } else {
+                        "Finding an opponent near ${prefs.localElo} ELO..."
+                    }
+                )
+                delay(1_000L)
+                if (matchedHuman != null) break
+            }
+
+            listenerJob?.cancel()
+            val currentTicket = activeQueueTicketId
+            activeQueueTicketId = null
+            onlineMatchRepository.cancelGlobalQueueTicket(currentTicket)
+
+            val resolvedMatch = matchedHuman
+                ?: onlineMatchRepository.createRealisticAiFallbackMatch(prefs, timeControl)
+
+            finalizeGlobalMatch(resolvedMatch, onMatchReady)
+        }
+    }
+
+    fun cancelGlobalMatchmaking() {
+        matchmakingJob?.cancel()
+        matchmakingJob = null
+        val ticket = activeQueueTicketId
+        activeQueueTicketId = null
+        _globalMatchmakingState.value = GlobalMatchmakingUiState()
+        if (ticket != null) {
+            viewModelScope.launch {
+                onlineMatchRepository.cancelGlobalQueueTicket(ticket)
+            }
+        }
+    }
+
+    private suspend fun finalizeGlobalMatch(
+        found: GlobalMatchFound,
+        onMatchReady: (roomCode: String, assignedColor: PieceColor, isPrivateRoom: Boolean) -> Unit
+    ) {
+        _globalMatchmakingState.value = GlobalMatchmakingUiState(
+            isSearching = true,
+            remainingSeconds = 0,
+            statusMessage = "Opponent Found! Starting match...",
+            matchedOpponentName = found.opponentName,
+            matchedOpponentCountry = found.opponentCountryCode,
+            matchedOpponentElo = found.opponentElo
+        )
+        delay(550L)
+        _globalMatchmakingState.value = GlobalMatchmakingUiState()
+        onMatchReady(found.roomCode, found.assignedColor, found.isPrivateRoom)
+    }
+
+    fun uploadProfileAvatar(uri: Uri) {
+        val tempFile = ProfileAvatarRepository.copyUriToTempCacheFile(getApplication(), uri)
+        if (tempFile == null) {
+            _avatarFeedback.value = "Could not read the selected image. Please choose another photo."
+            return
+        }
+        uploadProfileAvatarFile(tempFile)
+    }
+
+    fun reportAvatarSelectionError(message: String) {
+        _avatarFeedback.value = message
+    }
+
+    fun uploadProfileAvatarFile(tempCacheFile: File) {
+        viewModelScope.launch {
+            _isAvatarUploading.value = true
+            _avatarFeedback.value = null
+            when (val result = avatarRepository.uploadProfilePhotoFromCacheFile(tempCacheFile)) {
+                is AvatarUploadResult.Success -> {
+                    preferencesRepository.setAvatarUrl(result.avatarUrl)
+                    val updated = preferencesRepository.userPreferencesFlow.first()
+                    cloudSyncRepository.pushUserProfileAndStanding(updated)
+                    _avatarFeedback.value = if (result.uploadedToCloud) {
+                        "Profile picture synced to Firebase"
+                    } else {
+                        "Profile picture updated locally"
+                    }
+                }
+                is AvatarUploadResult.Error -> {
+                    _avatarFeedback.value = result.message
+                }
+            }
+            _isAvatarUploading.value = false
+        }
+    }
+
+    fun blockUser(userId: String) {
+        if (userId.isBlank()) return
+        viewModelScope.launch {
+            preferencesRepository.blockUser(userId)
+        }
+    }
+
+    fun unblockUser(userId: String) {
+        if (userId.isBlank()) return
+        viewModelScope.launch {
+            preferencesRepository.unblockUser(userId)
+        }
+    }
+
+    fun reportUser(
+        reportedUserId: String,
+        reportedDisplayName: String,
+        reason: UserReportReason,
+        details: String,
+        roomCode: String? = null,
+        alsoBlock: Boolean = false,
+        onComplete: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            if (alsoBlock && reportedUserId.isNotBlank()) {
+                preferencesRepository.blockUser(reportedUserId)
+            }
+            val result = userSafetyRepository.submitUserReport(
+                reportedUserId = reportedUserId,
+                reportedDisplayName = reportedDisplayName,
+                reason = reason,
+                details = details,
+                roomCode = roomCode
+            )
+            val feedback = when (result) {
+                is UserReportResult.Success -> if (result.syncedToCloud) {
+                    if (alsoBlock) "Report submitted & player blocked." else "Report submitted to moderation."
+                } else {
+                    if (alsoBlock) "Report recorded & player blocked." else "Report recorded."
+                }
+                is UserReportResult.Error -> result.message
+            }
+            onComplete(feedback)
+        }
+    }
+
+    fun signIn(email: String, password: String, onSuccess: () -> Unit) {
+        viewModelScope.launch {
+            _isAuthBusy.value = true
+            _authError.value = null
+            when (val result = authRepository.signIn(email, password)) {
+                is AuthResult.Success -> {
+                    syncProfileAfterAuth()
+                    _isAuthBusy.value = false
+                    onSuccess()
+                }
+                is AuthResult.Error -> {
+                    _isAuthBusy.value = false
+                    _authError.value = result.message
+                }
+            }
+        }
+    }
+
+    fun createAccount(displayName: String, email: String, password: String, onSuccess: () -> Unit) {
+        viewModelScope.launch {
+            _isAuthBusy.value = true
+            _authError.value = null
+            when (val result = authRepository.createAccount(displayName, email, password)) {
+                is AuthResult.Success -> {
+                    syncProfileAfterAuth()
+                    _isAuthBusy.value = false
+                    onSuccess()
+                }
+                is AuthResult.Error -> {
+                    _isAuthBusy.value = false
+                    _authError.value = result.message
+                }
+            }
+        }
+    }
+
+    fun continueAsGuest(onSuccess: () -> Unit) {
+        viewModelScope.launch {
+            _isAuthBusy.value = true
+            _authError.value = null
+            authRepository.continueAsGuest()
+            _isAuthBusy.value = false
+            onSuccess()
+        }
+    }
+
+    fun signOut(onSignedOut: () -> Unit) {
+        viewModelScope.launch {
+            authRepository.signOut()
+            onSignedOut()
+        }
+    }
+
+    fun deleteAccount(confirmPassword: String? = null, onDeleted: () -> Unit) {
+        viewModelScope.launch {
+            _isDeletingAccount.value = true
+            _accountActionError.value = null
+            when (
+                val result = authRepository.deleteAccount(
+                    cloudSyncRepository = cloudSyncRepository,
+                    avatarRepository = avatarRepository,
+                    confirmPassword = confirmPassword
+                )
+            ) {
+                is AuthResult.Success -> {
+                    _isDeletingAccount.value = false
+                    onDeleted()
+                }
+                is AuthResult.Error -> {
+                    _isDeletingAccount.value = false
+                    _accountActionError.value = result.message
+                }
+            }
+        }
+    }
+
+    fun updateProfile(displayName: String, regionCode: String) {
+        viewModelScope.launch {
+            preferencesRepository.updateProfile(displayName, regionCode)
+            val updated = preferencesRepository.userPreferencesFlow.first()
+            cloudSyncRepository.pushUserProfileAndStanding(updated)
+        }
+    }
+
+    fun setBoardTheme(theme: BoardTheme) {
+        viewModelScope.launch {
+            val result = preferencesRepository.unlockAndSelectBoardTheme(theme)
+            if (result is ThemeUnlockResult.Unlocked) {
+                val updated = preferencesRepository.userPreferencesFlow.first()
+                cloudSyncRepository.pushUserProfileAndStanding(updated)
+            }
+        }
+    }
+
+    fun setPieceStyle(style: PieceStyle) {
+        viewModelScope.launch {
+            val result = preferencesRepository.unlockAndSelectPieceStyle(style)
+            if (result is ThemeUnlockResult.Unlocked) {
+                val updated = preferencesRepository.userPreferencesFlow.first()
+                cloudSyncRepository.pushUserProfileAndStanding(updated)
+            }
+        }
+    }
+
+    fun launchVipSubscription(activity: Activity?, productId: String) {
+        billingManager.launchSubscriptionPurchase(activity, productId)
+    }
+
+    fun restoreVipPurchases() {
+        billingManager.restorePurchases()
+    }
+
+    fun setDebugVipPreview(enabled: Boolean) {
+        applyVipEntitlement(
+            isActive = enabled,
+            productId = if (enabled) BillingUiState.PRODUCT_ROYAL_VIP_YEARLY else ""
+        )
+    }
+
+    fun clearBillingStatus() {
+        billingManager.clearStatusMessage()
+    }
+
+    fun creditRewardedAdCoins(amount: Int = UnityAdsManager.REWARDED_COINS_AMOUNT) {
+        if (amount <= 0) return
+        viewModelScope.launch {
+            preferencesRepository.creditRewardedAdCoins(amount)
+            val updated = preferencesRepository.userPreferencesFlow.first()
+            cloudSyncRepository.pushUserProfileAndStanding(updated)
+        }
+    }
+
+    private fun applyVipEntitlement(isActive: Boolean, productId: String) {
+        viewModelScope.launch {
+            preferencesRepository.setVipEntitlement(active = isActive, productId = productId)
+            AdManager.setVipAdFree(isActive)
+            UnityAdsManager.setVipAdFree(isActive)
+            val updated = preferencesRepository.userPreferencesFlow.first()
+            cloudSyncRepository.pushUserProfileAndStanding(updated)
+        }
+    }
+
+    fun submitFeedback(
+        category: FeedbackCategory,
+        message: String,
+        onDone: (success: Boolean, feedbackText: String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isSubmittingFeedback.value = true
+            val currentPrefs = preferencesRepository.userPreferencesFlow.first()
+            when (val result = userFeedbackRepository.submitFeedback(category, message, currentPrefs)) {
+                is FeedbackSubmitResult.Success -> {
+                    val text = if (result.syncedToCloud) {
+                        "Thank you! Your feedback was sent to the ROYAL CHESS team."
+                    } else {
+                        "Thank you! Your feedback has been recorded."
+                    }
+                    onDone(true, text)
+                }
+                is FeedbackSubmitResult.Error -> {
+                    onDone(false, result.message)
+                }
+            }
+            _isSubmittingFeedback.value = false
+        }
+    }
+
+    fun resolveSupportUserId(): String {
+        return userFeedbackRepository.resolveSupportUserId(preferences.value)
+    }
+
+    fun setShowCoordinates(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setShowCoordinates(enabled)
+        }
+    }
+
+    fun setHighlightLegalMoves(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setHighlightLegalMoves(enabled)
+        }
+    }
+
+    fun setSoundEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setSoundEnabled(enabled)
+        }
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setHapticsEnabled(enabled)
+        }
+    }
+
+    fun setDefaultTimeControl(timeControl: TimeControl) {
+        viewModelScope.launch {
+            preferencesRepository.setDefaultTimeControl(timeControl)
+        }
+    }
+
+    fun setOfflineMode(mode: OfflineOpponentMode) {
+        viewModelScope.launch {
+            preferencesRepository.setOfflineMode(mode)
+        }
+    }
+
+    fun setPreferredSide(side: PreferredSide) {
+        viewModelScope.launch {
+            preferencesRepository.setPreferredSide(side)
+        }
+    }
+
+    fun setAiDifficulty(difficulty: AiDifficulty) {
+        viewModelScope.launch {
+            preferencesRepository.setAiDifficulty(difficulty)
+        }
+    }
+
+    fun recordMatchResult(
+        outcome: MatchOutcome,
+        opponentElo: Int,
+        onEloDeltaCalculated: (Int) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val delta = preferencesRepository.recordMatchResult(outcome, opponentElo)
+            onEloDeltaCalculated(delta)
+            val updated = preferencesRepository.userPreferencesFlow.first()
+            val opponentLabel = if (updated.offlineMode == OfflineOpponentMode.ENGINE) {
+                "Royal AI (${updated.aiDifficulty.label})"
+            } else {
+                "Online / Pass & Play"
+            }
+            cloudSyncRepository.recordMatchResult(
+                preferences = updated,
+                mode = updated.offlineMode.id,
+                opponentLabel = opponentLabel,
+                opponentElo = opponentElo,
+                outcome = outcome,
+                eloDelta = delta
+            )
+        }
+    }
+
+    fun recordPuzzleSolved(
+        puzzleId: String,
+        onReward: (PuzzleRewardResult) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val reward = preferencesRepository.recordPuzzleSolved(puzzleId)
+            onReward(reward)
+            val updated = preferencesRepository.userPreferencesFlow.first()
+            cloudSyncRepository.pushUserProfileAndStanding(updated)
+        }
+    }
+
+    fun toggleLessonCompleted(
+        lessonId: String,
+        onReward: (LessonRewardResult) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val reward = preferencesRepository.toggleLessonCompleted(lessonId)
+            onReward(reward)
+            if (reward.coinsEarned > 0) {
+                val updated = preferencesRepository.userPreferencesFlow.first()
+                cloudSyncRepository.pushUserProfileAndStanding(updated)
+            }
+        }
+    }
+
+    fun resetLocalStats() {
+        viewModelScope.launch {
+            preferencesRepository.resetLocalStats()
+            val updated = preferencesRepository.userPreferencesFlow.first()
+            cloudSyncRepository.pushUserProfileAndStanding(updated)
+        }
+    }
+
+    private suspend fun syncProfileAfterAuth() {
+        if (!cloudSyncRepository.isCloudFirestoreAvailable) return
+        val remote = cloudSyncRepository.fetchUserProfile()
+        if (remote != null) {
+            preferencesRepository.hydrateFromCloudProfile(
+                displayName = remote.displayName,
+                regionCode = remote.regionCode,
+                avatarUrl = remote.avatarUrl,
+                photoBase64 = remote.photoBase64,
+                gamesPlayed = remote.gamesPlayed,
+                gamesWon = remote.gamesWon,
+                gamesDrawn = remote.gamesDrawn,
+                gamesLost = remote.gamesLost,
+                elo = remote.elo,
+                puzzlesSolvedCount = remote.puzzlesSolvedCount,
+                puzzleStreak = remote.puzzleStreak,
+                royalCoins = remote.royalCoins,
+                isVip = remote.isVip
+            )
+        }
+        val latest = preferencesRepository.userPreferencesFlow.first()
+        cloudSyncRepository.pushUserProfileAndStanding(latest)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        matchmakingJob?.cancel()
+        friendRoomWatcherJob?.cancel()
+        billingManager.release()
+    }
+}

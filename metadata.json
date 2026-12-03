@@ -1,0 +1,6 @@
+{
+  "name": "Royal Chess",
+  "description": "A modern, elegant native Android chess application foundation featuring royal blue, white, sky blue, and gold branding, splash screen, responsive home hub, and extensible architecture for online, offline, puzzle, and learning modes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
