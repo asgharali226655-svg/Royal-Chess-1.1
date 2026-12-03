@@ -1,0 +1,40 @@
+name: Build Signed Royal Chess APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Make Gradle Executable
+        run: chmod +x ./gradlew || true
+
+      - name: Generate Release Keystore
+        run: |
+          keytool -genkeypair -v -keystore royal_chess_key.jks -alias royalchess -keyalg RSA -keysize 2048 -validity 10000 -storepass Asghar786 -keypass Asghar786 -dname "CN=Asghar Ali, O=RoyalChess, C=PK"
+
+      - name: Build Signed Release APK
+        run: |
+          ./gradlew assembleRelease \
+            -Pandroid.injected.signing.store.file=$(pwd)/royal_chess_key.jks \
+            -Pandroid.injected.signing.store.password=Asghar786 \
+            -Pandroid.injected.signing.key.alias=royalchess \
+            -Pandroid.injected.signing.key.password=Asghar786
+
+      - name: Upload APK and Keystore
+        uses: actions/upload-artifact@v4
+        with:
+          name: RoyalChess-Release-Files
+          path: |
+            app/build/outputs/apk/release/*.apk
+            royal_chess_key.jks
