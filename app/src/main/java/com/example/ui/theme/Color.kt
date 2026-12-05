@@ -43,11 +43,30 @@ val DarkOnSurfaceVariant = Color(0xFFB3C5E5)
 val BoardTournamentGreenLight = Color(0xFFF0EED6)
 val BoardTournamentGreenDark = Color(0xFF3E8449)
 
+val BoardClassicWoodLight = Color(0xFFF5DFBE)
+val BoardClassicWoodDark = Color(0xFFB37042)
+
+val BoardMidnightDarkLight = Color(0xFF9EB0C8)
+val BoardMidnightDarkDark = Color(0xFF232E42)
+
 val BoardWalnutLight = Color(0xFFF3DEC0)
 val BoardWalnutDark = Color(0xFF8C5835)
 
 val BoardRoyalBlueLight = Color(0xFFEDF4FF)
 val BoardRoyalBlueDark = Color(0xFF175AC4)
+
+val BoardArcticSlateLight = Color(0xFFE8F0F8)
+val BoardArcticSlateDark = Color(0xFF546E8A)
+
+val BoardSunsetAmberLight = Color(0xFFFBE9D4)
+val BoardSunsetAmberDark = Color(0xFFC5632D)
+
+val BoardRoyalBlueGoldLight = Color(0xFFF8F1DC)
+val BoardRoyalBlueGoldDark = Color(0xFF143C8A)
+
+val BoardEmeraldMarbleLight = Color(0xFFEAF5EE)
+val BoardEmeraldMarbleDark = Color(0xFF1D6B52)
+val BoardEmeraldMarbleVein = Color(0xFF7FD1AE)
 
 // Tier 3 Ultra-Luxury Royal VIP Board Palettes
 val BoardImperialMarbleLight = Color(0xFFFAF6EE)

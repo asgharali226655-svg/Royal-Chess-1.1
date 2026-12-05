@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
@@ -85,10 +86,13 @@ import com.example.ui.components.BoardAppearanceActionButton
 import com.example.ui.components.BoardAppearanceBottomSheet
 import com.example.ui.components.ChessBoardView
 import com.example.ui.components.ChessPieceVector
+import com.example.ui.components.MatchEndOutcomeInfo
+import com.example.ui.components.MatchEndResultDialog
 import com.example.ui.components.PillTone
 import com.example.ui.components.RoyalSubScreenTopBar
 import com.example.ui.components.SoundEffectsToggleButton
 import com.example.ui.components.StatusPill
+import com.example.ui.components.resolveOfflineMatchEndInfo
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.RoyalBlue
 import com.example.ui.theme.RoyalChessThemeTokens
@@ -111,6 +115,7 @@ fun PlayOfflineScreen(
     onToggleSound: (Boolean) -> Unit,
     onRecordMatchResult: (MatchOutcome, Int, (Int) -> Unit) -> Unit,
     onNavigateBack: () -> Unit,
+    onReturnHome: () -> Unit = onNavigateBack,
     modifier: Modifier = Modifier,
     matchViewModel: PlayOfflineViewModel = viewModel()
 ) {
@@ -121,6 +126,14 @@ fun PlayOfflineScreen(
     var showAppearanceSheet by rememberSaveable { mutableStateOf(false) }
     var showResignDialog by rememberSaveable { mutableStateOf(false) }
     var showLeaveMatchDialog by rememberSaveable { mutableStateOf(false) }
+    var dismissedResultForGameId by rememberSaveable { mutableStateOf(-1) }
+
+    LaunchedEffect(uiState.gameState.status.isGameOver) {
+        if (uiState.gameState.status.isGameOver) {
+            showLeaveMatchDialog = false
+            showResignDialog = false
+        }
+    }
 
     LaunchedEffect(Unit) {
         matchViewModel.syncInitialConfig(
@@ -146,7 +159,7 @@ fun PlayOfflineScreen(
     fun exitHomeWithOptionalInterstitial() {
         if (uiState.gameState.status.isGameOver) {
             UnityAdsManager.showPostMatchInterstitial(hostActivity) {
-                onNavigateBack()
+                onReturnHome()
             }
         } else {
             onNavigateBack()
@@ -199,6 +212,18 @@ fun PlayOfflineScreen(
         "vs AI • ${uiState.aiDifficulty.label} • ${if (uiState.useClock) uiState.timeControl.label else "Untimed"}"
     } else {
         "Pass & Play • ${if (uiState.useClock) uiState.timeControl.label else "Untimed"}"
+    }
+
+    val matchEndInfo: MatchEndOutcomeInfo? = if (uiState.gameState.status.isGameOver) {
+        resolveOfflineMatchEndInfo(
+            status = uiState.gameState.status,
+            mode = uiState.mode,
+            humanSide = uiState.humanSide,
+            humanName = preferences.displayName,
+            aiDifficultyLabel = uiState.aiDifficulty.label
+        )
+    } else {
+        null
     }
 
     Scaffold(
@@ -358,6 +383,7 @@ fun PlayOfflineScreen(
                             MatchStatusBanner(
                                 status = uiState.gameState.status,
                                 activeColor = uiState.gameState.activeColor,
+                                matchEndInfo = matchEndInfo,
                                 eloDelta = uiState.lastRecordedEloDelta,
                                 isVipAdFree = preferences.isVipActive,
                                 onPlayAgain = {
@@ -369,7 +395,8 @@ fun PlayOfflineScreen(
                                         useClock = uiState.useClock
                                     )
                                 },
-                                onReturnHome = ::exitHomeWithOptionalInterstitial
+                                onReturnHome = ::exitHomeWithOptionalInterstitial,
+                                onOpenResultSummary = { dismissedResultForGameId = -1 }
                             )
 
                             MatchActionControls(
@@ -401,6 +428,7 @@ fun PlayOfflineScreen(
                         MatchStatusBanner(
                             status = uiState.gameState.status,
                             activeColor = uiState.gameState.activeColor,
+                            matchEndInfo = matchEndInfo,
                             eloDelta = uiState.lastRecordedEloDelta,
                             isVipAdFree = preferences.isVipActive,
                             onPlayAgain = {
@@ -412,7 +440,8 @@ fun PlayOfflineScreen(
                                     useClock = uiState.useClock
                                 )
                             },
-                            onReturnHome = ::exitHomeWithOptionalInterstitial
+                            onReturnHome = ::exitHomeWithOptionalInterstitial,
+                            onOpenResultSummary = { dismissedResultForGameId = -1 }
                         )
 
                         PlayerMatchBanner(
@@ -597,6 +626,29 @@ fun PlayOfflineScreen(
             onDismiss = { showAppearanceSheet = false }
         )
     }
+
+    if (uiState.gameState.status.isGameOver && matchEndInfo != null && dismissedResultForGameId != uiState.gameId) {
+        MatchEndResultDialog(
+            outcomeInfo = matchEndInfo,
+            eloDelta = uiState.lastRecordedEloDelta,
+            onGoToHome = ::exitHomeWithOptionalInterstitial,
+            onRematch = {
+                dismissedResultForGameId = uiState.gameId
+                matchViewModel.startNewGame(
+                    mode = preferences.offlineMode,
+                    difficulty = preferences.aiDifficulty,
+                    preferredSide = preferences.preferredSide,
+                    timeControl = preferences.defaultTimeControl,
+                    useClock = uiState.useClock
+                )
+            },
+            onDismissToBoard = { dismissedResultForGameId = uiState.gameId },
+            dialogTestTag = "offline_match_end_dialog",
+            goHomeTestTag = "offline_match_end_go_home_button",
+            rematchTestTag = "offline_match_end_rematch_button",
+            viewBoardTestTag = "offline_match_end_view_board_button"
+        )
+    }
 }
 
 @Composable
@@ -723,10 +775,12 @@ private fun PlayerMatchBanner(
 private fun MatchStatusBanner(
     status: GameStatus,
     activeColor: PieceColor,
+    matchEndInfo: MatchEndOutcomeInfo?,
     eloDelta: Int?,
     isVipAdFree: Boolean,
     onPlayAgain: () -> Unit,
-    onReturnHome: () -> Unit
+    onReturnHome: () -> Unit,
+    onOpenResultSummary: () -> Unit
 ) {
     val isCheck = status == GameStatus.CHECK
     val isOver = status.isGameOver
@@ -751,63 +805,101 @@ private fun MatchStatusBanner(
             border = BorderStroke(1.2.dp, borderColor),
             shadowElevation = if (isOver) 4.dp else 1.dp
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (isOver) {
-                            status.displaySummary()
-                        } else if (isCheck) {
-                            "Check! ${if (activeColor == PieceColor.WHITE) "White" else "Black"} to respond"
-                        } else {
-                            "${if (activeColor == PieceColor.WHITE) "White" else "Black"} to Move"
-                        },
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = when {
-                            isOver -> PureWhite
-                            isCheck -> RoyalError
-                            else -> MaterialTheme.colorScheme.onSurface
-                        }
-                    )
-                    if (isOver && eloDelta != null) {
-                        val sign = if (eloDelta >= 0) "+" else ""
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Rating Update: $sign$eloDelta ELO",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = RoyalGold
+                            text = if (isOver) {
+                                matchEndInfo?.let { "${it.headline} — ${it.reason}" } ?: status.displaySummary()
+                            } else if (isCheck) {
+                                "Check! ${if (activeColor == PieceColor.WHITE) "White" else "Black"} to respond"
+                            } else {
+                                "${if (activeColor == PieceColor.WHITE) "White" else "Black"} to Move"
+                            },
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = when {
+                                isOver -> PureWhite
+                                isCheck -> RoyalError
+                                else -> MaterialTheme.colorScheme.onSurface
+                            }
                         )
+                        if (isOver && matchEndInfo != null) {
+                            Text(
+                                text = matchEndInfo.compactSummary(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = PureWhite.copy(alpha = 0.9f)
+                            )
+                        }
+                        if (isOver && eloDelta != null) {
+                            val sign = if (eloDelta >= 0) "+" else ""
+                            Text(
+                                text = "Rating Update: $sign$eloDelta ELO",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = RoyalGold
+                            )
+                        }
+                    }
+
+                    if (isOver) {
+                        TextButton(
+                            onClick = onOpenResultSummary,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "Result",
+                                color = PureWhite,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        }
                     }
                 }
 
                 if (isOver) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
-                            onClick = onReturnHome,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, PureWhite.copy(alpha = 0.75f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = PureWhite),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            modifier = Modifier.testTag("offline_return_home_button")
-                        ) {
-                            Text(
-                                text = "Home",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                            )
-                        }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Button(
-                            onClick = onPlayAgain,
+                            onClick = onReturnHome,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = RoyalGold,
                                 contentColor = RoyalInk
                             ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier.testTag("offline_play_again_button")
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("offline_return_home_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Home,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Go to Home",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onPlayAgain,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, PureWhite.copy(alpha = 0.78f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = PureWhite),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("offline_play_again_button")
                         ) {
                             Text(
                                 text = "Rematch",

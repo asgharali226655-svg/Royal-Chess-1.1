@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,7 +23,6 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.WorkspacePremium
@@ -52,10 +52,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -74,6 +79,58 @@ import com.example.ui.theme.RoyalSuccess
 import com.example.ui.theme.RoyalSuccessContainer
 
 /**
+ * Custom metallic gold Royal Coin emblem featuring a royal diamond center (no "$" symbol).
+ */
+@Composable
+fun RoyalCoinIcon(
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null
+) {
+    Canvas(
+        modifier = modifier.let { base ->
+            if (contentDescription != null) {
+                base.semantics { this.contentDescription = contentDescription }
+            } else {
+                base
+            }
+        }
+    ) {
+        val radius = size.minDimension / 2f
+        val center = Offset(size.width / 2f, size.height / 2f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0xFFFFF2A6), RoyalGold, RoyalGoldRich),
+                center = Offset(center.x - radius * 0.25f, center.y - radius * 0.25f),
+                radius = radius * 1.35f
+            ),
+            radius = radius,
+            center = center
+        )
+        drawCircle(
+            color = RoyalGoldDeep,
+            radius = radius - (radius * 0.08f),
+            center = center,
+            style = Stroke(width = (radius * 0.16f).coerceAtLeast(1f))
+        )
+        drawCircle(
+            color = RoyalGoldDeep.copy(alpha = 0.45f),
+            radius = radius * 0.66f,
+            center = center,
+            style = Stroke(width = (radius * 0.09f).coerceAtLeast(0.8f))
+        )
+        val gemRadius = radius * 0.34f
+        val diamond = Path().apply {
+            moveTo(center.x, center.y - gemRadius)
+            lineTo(center.x + gemRadius * 0.78f, center.y)
+            lineTo(center.x, center.y + gemRadius)
+            lineTo(center.x - gemRadius * 0.78f, center.y)
+            close()
+        }
+        drawPath(path = diamond, color = RoyalGoldDeep)
+    }
+}
+
+/**
  * Compact metallic gold Royal Coins balance badge displayed across Home,
  * Daily Puzzles, Learn Chess, and the Themes Store.
  */
@@ -88,12 +145,10 @@ fun RoyalCoinsBadge(
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.MonetizationOn,
+            RoyalCoinIcon(
                 contentDescription = "Royal Coins",
-                tint = RoyalGoldDeep,
                 modifier = Modifier.size(16.dp)
             )
             Text(
@@ -185,12 +240,7 @@ fun CoinThemeUnlockDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
-            Icon(
-                imageVector = Icons.Rounded.MonetizationOn,
-                contentDescription = null,
-                tint = RoyalGoldRich,
-                modifier = Modifier.size(34.dp)
-            )
+            RoyalCoinIcon(modifier = Modifier.size(34.dp))
         },
         title = {
             Text(

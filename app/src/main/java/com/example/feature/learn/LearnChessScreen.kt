@@ -19,7 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +57,7 @@ import com.example.data.preferences.LessonRewardResult
 import com.example.data.preferences.UserPreferences
 import com.example.ui.components.ChessBoardView
 import com.example.ui.components.PillTone
+import com.example.ui.components.RoyalCoinIcon
 import com.example.ui.components.RoyalCoinsBadge
 import com.example.ui.components.RoyalSectionHeader
 import com.example.ui.components.RoyalSubScreenTopBar
@@ -434,12 +434,7 @@ private fun LessonExplanationCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MonetizationOn,
-                            contentDescription = null,
-                            tint = RoyalGoldDeep,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        RoyalCoinIcon(modifier = Modifier.size(22.dp))
                         Text(
                             text = "+$recentCoinsEarned Royal Coins Earned! Spend them in the Themes Store.",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),

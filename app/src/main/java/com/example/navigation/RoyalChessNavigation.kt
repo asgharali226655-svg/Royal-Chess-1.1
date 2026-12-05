@@ -198,6 +198,19 @@ fun RoyalChessApp(
         }
     }
 
+    fun returnToHomeCleanly() {
+        showFriendRoomDialog = false
+        viewModel.clearFriendRoomDialogState()
+        viewModel.cancelGlobalMatchmaking()
+        val popped = navController.popBackStack(RoyalChessRoutes.HOME, inclusive = false)
+        if (!popped) {
+            navController.navigate(RoyalChessRoutes.HOME) {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+    }
+
     fun navigateToOnlineMatch(
         roomCode: String,
         assignedColor: PieceColor,
@@ -277,7 +290,8 @@ fun RoyalChessApp(
                         onNavigateToOnlineMatch = ::navigateToOnlineMatch,
                         onNavigateToTopLevel = ::navigateToTopLevel,
                         onNavigateToAuth = ::navigateToAuthClearingBackstack,
-                        onNavigateToHome = ::navigateToHomeClearingBackstack
+                        onNavigateToHome = ::navigateToHomeClearingBackstack,
+                        onReturnToHomeCleanly = ::returnToHomeCleanly
                     )
                 }
             }
@@ -356,7 +370,8 @@ fun RoyalChessApp(
                         onNavigateToOnlineMatch = ::navigateToOnlineMatch,
                         onNavigateToTopLevel = ::navigateToTopLevel,
                         onNavigateToAuth = ::navigateToAuthClearingBackstack,
-                        onNavigateToHome = ::navigateToHomeClearingBackstack
+                        onNavigateToHome = ::navigateToHomeClearingBackstack,
+                        onReturnToHomeCleanly = ::returnToHomeCleanly
                     )
                 }
             }
@@ -442,7 +457,8 @@ private fun RoyalChessNavHost(
     onNavigateToOnlineMatch: (String, PieceColor, Boolean) -> Unit,
     onNavigateToTopLevel: (String) -> Unit,
     onNavigateToAuth: () -> Unit,
-    onNavigateToHome: () -> Unit
+    onNavigateToHome: () -> Unit,
+    onReturnToHomeCleanly: () -> Unit
 ) {
     NavHost(
         navController = navController,
@@ -582,7 +598,7 @@ private fun RoyalChessNavHost(
                 },
                 onBlockUser = viewModel::blockUser,
                 onUnblockUser = viewModel::unblockUser,
-                onExitMatch = { navController.popBackStack() }
+                onExitMatch = onReturnToHomeCleanly
             )
         }
 
@@ -604,7 +620,8 @@ private fun RoyalChessNavHost(
                         onEloDeltaCalculated = onDelta
                     )
                 },
-                onNavigateBack = { navController.popBackStack() }
+                onNavigateBack = { navController.popBackStack() },
+                onReturnHome = onReturnToHomeCleanly
             )
         }
 

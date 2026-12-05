@@ -292,11 +292,24 @@ class OnlineMatchViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun leaveAndResignIfActive(onComplete: () -> Unit) {
+        roomJob?.cancel()
+        heartbeatJob?.cancel()
+        clockJob?.cancel()
+        graceCountdownJob?.cancel()
         aiOpponentJob?.cancel()
         val state = _uiState.value
         val isPrivate = state.session?.isPrivateRoom ?: activeIsPrivateRoom
+        activeRoomCode = ""
+        voiceSessionBound = false
+        voiceChatManager.leaveRoom()
+
+        if (state.isMatchOver) {
+            onComplete()
+            return
+        }
+
         viewModelScope.launch {
-            if (!state.isMatchOver && state.session?.phase == OnlineRoomPhase.ACTIVE) {
+            if (state.session?.phase == OnlineRoomPhase.ACTIVE) {
                 val winner = state.myColor.opposite()
                 onlineMatchRepo.finishMatch(
                     roomCode = state.roomCode,
@@ -305,7 +318,6 @@ class OnlineMatchViewModel(application: Application) : AndroidViewModel(applicat
                     isPrivateRoom = isPrivate
                 )
             } else if (
-                !state.isMatchOver &&
                 state.session?.phase == OnlineRoomPhase.WAITING &&
                 state.myColor == PieceColor.WHITE &&
                 state.session.blackUid.isBlank() &&
@@ -325,7 +337,6 @@ class OnlineMatchViewModel(application: Application) : AndroidViewModel(applicat
                     isPrivateRoom = isPrivate
                 )
             }
-            voiceChatManager.leaveRoom()
             onComplete()
         }
     }

@@ -23,7 +23,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Button
@@ -65,6 +64,7 @@ import com.example.ui.components.ChessBoardView
 import com.example.ui.components.ChessPieceVector
 import com.example.ui.components.CoinThemeUnlockDialog
 import com.example.ui.components.PillTone
+import com.example.ui.components.RoyalCoinIcon
 import com.example.ui.components.RoyalCoinsBadge
 import com.example.ui.components.RoyalSectionHeader
 import com.example.ui.components.RoyalSubScreenTopBar
@@ -269,25 +269,46 @@ fun ThemesStoreScreen(
                     title = "Tier 1 • Free Starter",
                     trailingLabel = "Unlocked"
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    StoreBoardCard(
-                        theme = BoardTheme.TOURNAMENT_GREEN,
-                        isEquipped = preferences.boardTheme == BoardTheme.TOURNAMENT_GREEN,
-                        isUnlocked = true,
-                        onClick = { handleBoardClick(BoardTheme.TOURNAMENT_GREEN) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    StorePieceCard(
-                        style = PieceStyle.CLASSIC_STAUNTON,
-                        previewBoardTheme = previewBoardTheme,
-                        isEquipped = preferences.pieceStyle == PieceStyle.CLASSIC_STAUNTON,
-                        isUnlocked = true,
-                        onClick = { handlePieceClick(PieceStyle.CLASSIC_STAUNTON) },
-                        modifier = Modifier.weight(1f)
-                    )
+                val freeBoards = BoardTheme.entries.filter { it.tier == ThemeTier.FREE }
+                freeBoards.chunked(2).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        rowItems.forEach { theme ->
+                            StoreBoardCard(
+                                theme = theme,
+                                isEquipped = preferences.boardTheme == theme,
+                                isUnlocked = true,
+                                onClick = { handleBoardClick(theme) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (rowItems.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+                val freePieces = PieceStyle.entries.filter { it.tier == ThemeTier.FREE }
+                freePieces.chunked(2).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        rowItems.forEach { style ->
+                            StorePieceCard(
+                                style = style,
+                                previewBoardTheme = previewBoardTheme,
+                                isEquipped = preferences.pieceStyle == style,
+                                isUnlocked = true,
+                                onClick = { handlePieceClick(style) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (rowItems.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
                 }
 
                 // TIER 2 — UNLOCK WITH ROYAL COINS
@@ -375,36 +396,46 @@ fun ThemesStoreScreen(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    val coinBoards = BoardTheme.entries.filter { it.tier == ThemeTier.ROYAL_COINS }
-                    coinBoards.forEach { theme ->
-                        StoreBoardCard(
-                            theme = theme,
-                            isEquipped = preferences.boardTheme == theme,
-                            isUnlocked = preferences.isBoardThemeUnlocked(theme),
-                            onClick = { handleBoardClick(theme) },
-                            modifier = Modifier.weight(1f)
-                        )
+                val coinBoards = BoardTheme.entries.filter { it.tier == ThemeTier.ROYAL_COINS }
+                coinBoards.chunked(2).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        rowItems.forEach { theme ->
+                            StoreBoardCard(
+                                theme = theme,
+                                isEquipped = preferences.boardTheme == theme,
+                                isUnlocked = preferences.isBoardThemeUnlocked(theme),
+                                onClick = { handleBoardClick(theme) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (rowItems.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    val coinPieces = PieceStyle.entries.filter { it.tier == ThemeTier.ROYAL_COINS }
-                    coinPieces.forEach { style ->
-                        StorePieceCard(
-                            style = style,
-                            previewBoardTheme = previewBoardTheme,
-                            isEquipped = preferences.pieceStyle == style,
-                            isUnlocked = preferences.isPieceStyleUnlocked(style),
-                            onClick = { handlePieceClick(style) },
-                            modifier = Modifier.weight(1f)
-                        )
+                val coinPieces = PieceStyle.entries.filter { it.tier == ThemeTier.ROYAL_COINS }
+                coinPieces.chunked(2).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        rowItems.forEach { style ->
+                            StorePieceCard(
+                                style = style,
+                                previewBoardTheme = previewBoardTheme,
+                                isEquipped = preferences.pieceStyle == style,
+                                isUnlocked = preferences.isPieceStyleUnlocked(style),
+                                onClick = { handlePieceClick(style) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (rowItems.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
                 }
 
@@ -414,36 +445,46 @@ fun ThemesStoreScreen(
                     trailingLabel = "Ultra-Luxury"
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    val vipBoards = BoardTheme.entries.filter { it.tier == ThemeTier.VIP_EXCLUSIVE }
-                    vipBoards.forEach { theme ->
-                        StoreBoardCard(
-                            theme = theme,
-                            isEquipped = preferences.boardTheme == theme,
-                            isUnlocked = preferences.isBoardThemeUnlocked(theme),
-                            onClick = { handleBoardClick(theme) },
-                            modifier = Modifier.weight(1f)
-                        )
+                val vipBoards = BoardTheme.entries.filter { it.tier == ThemeTier.VIP_EXCLUSIVE }
+                vipBoards.chunked(2).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        rowItems.forEach { theme ->
+                            StoreBoardCard(
+                                theme = theme,
+                                isEquipped = preferences.boardTheme == theme,
+                                isUnlocked = preferences.isBoardThemeUnlocked(theme),
+                                onClick = { handleBoardClick(theme) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (rowItems.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    val vipPieces = PieceStyle.entries.filter { it.tier == ThemeTier.VIP_EXCLUSIVE }
-                    vipPieces.forEach { style ->
-                        StorePieceCard(
-                            style = style,
-                            previewBoardTheme = previewBoardTheme,
-                            isEquipped = preferences.pieceStyle == style,
-                            isUnlocked = preferences.isPieceStyleUnlocked(style),
-                            onClick = { handlePieceClick(style) },
-                            modifier = Modifier.weight(1f)
-                        )
+                val vipPieces = PieceStyle.entries.filter { it.tier == ThemeTier.VIP_EXCLUSIVE }
+                vipPieces.chunked(2).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        rowItems.forEach { style ->
+                            StorePieceCard(
+                                style = style,
+                                previewBoardTheme = previewBoardTheme,
+                                isEquipped = preferences.pieceStyle == style,
+                                isUnlocked = preferences.isPieceStyleUnlocked(style),
+                                onClick = { handlePieceClick(style) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (rowItems.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
                 }
 
@@ -780,10 +821,7 @@ private fun StoreItemStatusBadge(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MonetizationOn,
-                        contentDescription = null,
-                        tint = RoyalGoldDeep,
+                    RoyalCoinIcon(
                         modifier = Modifier.size(13.dp)
                     )
                     Text(

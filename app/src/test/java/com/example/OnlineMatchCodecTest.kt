@@ -5,6 +5,8 @@ import com.example.core.chess.engine.ChessRulesEngine
 import com.example.core.chess.engine.GameStatus
 import com.example.core.chess.engine.UciMoveCodec
 import com.example.core.chess.model.BoardTheme
+import com.example.core.chess.model.OfflineOpponentMode
+import com.example.core.chess.model.PieceColor
 import com.example.core.chess.model.PieceStyle
 import com.example.core.chess.model.PieceType
 import com.example.core.chess.model.Square
@@ -12,6 +14,8 @@ import com.example.core.chess.model.ThemeTier
 import com.example.data.firebase.CloudUserProfile
 import com.example.data.firebase.OnlineMatchRepository
 import com.example.data.firebase.ProfileAvatarRepository
+import com.example.ui.components.resolveOfflineMatchEndInfo
+import com.example.ui.components.resolveOnlineMatchEndInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -57,7 +61,7 @@ class OnlineMatchCodecTest {
 
     @Test
     fun boardThemesAndPieceStylesResolveAndMigrateLegacyIds() {
-        assertEquals(5, BoardTheme.entries.size)
+        assertEquals(11, BoardTheme.entries.size)
         assertEquals(5, PieceStyle.entries.size)
         assertEquals(BoardTheme.TOURNAMENT_GREEN, BoardTheme.fromId(null))
         assertEquals(BoardTheme.TOURNAMENT_GREEN, BoardTheme.fromId("unknown_id"))
@@ -66,9 +70,19 @@ class OnlineMatchCodecTest {
         assertEquals(PieceStyle.CLASSIC_STAUNTON, PieceStyle.fromId(null))
         assertEquals(PieceStyle.ROYAL_CROWN_GOLD, PieceStyle.fromId("royal_gold_obsidian"))
 
+        BoardTheme.entries.forEach { theme ->
+            assertEquals("Round-trip resolution failed for ${theme.id}", theme, BoardTheme.fromId(theme.id))
+        }
+
         assertEquals(ThemeTier.FREE, BoardTheme.TOURNAMENT_GREEN.tier)
+        assertEquals(ThemeTier.FREE, BoardTheme.CLASSIC_WOOD.tier)
+        assertEquals(ThemeTier.FREE, BoardTheme.MIDNIGHT_DARK.tier)
+        assertEquals(75, BoardTheme.ARCTIC_SLATE.coinPrice)
         assertEquals(100, BoardTheme.ROYAL_BLUE.coinPrice)
+        assertEquals(100, BoardTheme.SUNSET_AMBER.coinPrice)
+        assertEquals(125, BoardTheme.ROYAL_BLUE_GOLD.coinPrice)
         assertEquals(150, BoardTheme.CLASSIC_WALNUT.coinPrice)
+        assertEquals(150, BoardTheme.EMERALD_MARBLE.coinPrice)
         assertEquals(ThemeTier.VIP_EXCLUSIVE, BoardTheme.IMPERIAL_GOLD_MARBLE.tier)
         assertEquals(ThemeTier.VIP_EXCLUSIVE, BoardTheme.EMERALD_DIAMOND_PALACE.tier)
 
@@ -77,6 +91,49 @@ class OnlineMatchCodecTest {
         assertEquals(180, PieceStyle.MODERN_NEO.coinPrice)
         assertEquals(ThemeTier.VIP_EXCLUSIVE, PieceStyle.ROYAL_CROWN_GOLD.tier)
         assertEquals(ThemeTier.VIP_EXCLUSIVE, PieceStyle.CRYSTAL_SAPPHIRE.tier)
+    }
+
+    @Test
+    fun matchEndOutcomeInfoClearlyIdentifiesWinnerLoserAndDraws() {
+        val onlineWin = resolveOnlineMatchEndInfo(
+            status = GameStatus.CHECKMATE_WHITE_WINS,
+            endReason = "CHECKMATE",
+            winnerColorName = PieceColor.WHITE.name,
+            myColor = PieceColor.WHITE,
+            whiteName = "AsgharALi",
+            blackName = "GrandMaster99"
+        )
+        assertEquals("Victory!", onlineWin.headline)
+        assertEquals("Checkmate", onlineWin.reason)
+        assertEquals("AsgharALi", onlineWin.winnerName)
+        assertEquals("White", onlineWin.winnerColorLabel)
+        assertEquals("GrandMaster99", onlineWin.loserName)
+        assertEquals("Black", onlineWin.loserColorLabel)
+        assertFalse(onlineWin.isDraw)
+
+        val offlineLoss = resolveOfflineMatchEndInfo(
+            status = GameStatus.RESIGNED_WHITE,
+            mode = OfflineOpponentMode.ENGINE,
+            humanSide = PieceColor.WHITE,
+            humanName = "AsgharALi",
+            aiDifficultyLabel = "Medium"
+        )
+        assertEquals("Defeat", offlineLoss.headline)
+        assertEquals("Resignation", offlineLoss.reason)
+        assertEquals("Royal AI (Medium)", offlineLoss.winnerName)
+        assertEquals("AsgharALi", offlineLoss.loserName)
+
+        val stalemateDraw = resolveOnlineMatchEndInfo(
+            status = GameStatus.STALEMATE,
+            endReason = "DRAW",
+            winnerColorName = null,
+            myColor = PieceColor.BLACK,
+            whiteName = "Alice",
+            blackName = "Bob"
+        )
+        assertTrue(stalemateDraw.isDraw)
+        assertEquals("Match Drawn", stalemateDraw.headline)
+        assertEquals("Stalemate", stalemateDraw.reason)
     }
 
     @Test

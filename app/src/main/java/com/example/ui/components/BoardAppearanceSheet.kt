@@ -21,7 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -485,10 +484,8 @@ private fun AppearanceTierIndicator(
         }
         unlocked -> Unit
         tier == ThemeTier.ROYAL_COINS -> {
-            Icon(
-                imageVector = Icons.Rounded.MonetizationOn,
+            RoyalCoinIcon(
                 contentDescription = "Unlock with Royal Coins",
-                tint = RoyalGoldRich,
                 modifier = Modifier.size(18.dp)
             )
         }

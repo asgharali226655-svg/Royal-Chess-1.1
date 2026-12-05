@@ -119,6 +119,27 @@ enum class BoardTheme(
         tier = ThemeTier.FREE,
         coinPrice = 0
     ),
+    CLASSIC_WOOD(
+        id = "classic_wood",
+        label = "Classic Wood",
+        subtitle = "Golden Oak & Chestnut",
+        tier = ThemeTier.FREE,
+        coinPrice = 0
+    ),
+    MIDNIGHT_DARK(
+        id = "midnight_dark",
+        label = "Midnight Dark",
+        subtitle = "Moonlight Slate & Obsidian",
+        tier = ThemeTier.FREE,
+        coinPrice = 0
+    ),
+    ARCTIC_SLATE(
+        id = "arctic_slate",
+        label = "Arctic Slate",
+        subtitle = "Glacier Ice & Nordic Slate",
+        tier = ThemeTier.ROYAL_COINS,
+        coinPrice = 75
+    ),
     ROYAL_BLUE(
         id = "royal_blue",
         label = "Royal Blue",
@@ -126,10 +147,31 @@ enum class BoardTheme(
         tier = ThemeTier.ROYAL_COINS,
         coinPrice = 100
     ),
+    SUNSET_AMBER(
+        id = "sunset_amber",
+        label = "Sunset Amber",
+        subtitle = "Warm Sand & Terracotta",
+        tier = ThemeTier.ROYAL_COINS,
+        coinPrice = 100
+    ),
+    ROYAL_BLUE_GOLD(
+        id = "royal_blue_gold",
+        label = "Royal Blue & Gold",
+        subtitle = "Ivory & Gilded Sapphire",
+        tier = ThemeTier.ROYAL_COINS,
+        coinPrice = 125
+    ),
     CLASSIC_WALNUT(
         id = "classic_walnut",
         label = "Classic Walnut",
         subtitle = "Dark Walnut & Maple",
+        tier = ThemeTier.ROYAL_COINS,
+        coinPrice = 150
+    ),
+    EMERALD_MARBLE(
+        id = "emerald_marble",
+        label = "Emerald Marble",
+        subtitle = "Alabaster Vein & Forest Jade",
         tier = ThemeTier.ROYAL_COINS,
         coinPrice = 150
     ),
@@ -151,8 +193,14 @@ enum class BoardTheme(
     companion object {
         fun fromId(id: String?): BoardTheme = when (id) {
             TOURNAMENT_GREEN.id -> TOURNAMENT_GREEN
+            CLASSIC_WOOD.id -> CLASSIC_WOOD
+            MIDNIGHT_DARK.id -> MIDNIGHT_DARK
+            ARCTIC_SLATE.id -> ARCTIC_SLATE
             ROYAL_BLUE.id, "royal_classic", "sapphire_ice" -> ROYAL_BLUE
+            SUNSET_AMBER.id -> SUNSET_AMBER
+            ROYAL_BLUE_GOLD.id -> ROYAL_BLUE_GOLD
             CLASSIC_WALNUT.id -> CLASSIC_WALNUT
+            EMERALD_MARBLE.id -> EMERALD_MARBLE
             IMPERIAL_GOLD_MARBLE.id, "marble_gold" -> IMPERIAL_GOLD_MARBLE
             EMERALD_DIAMOND_PALACE.id -> EMERALD_DIAMOND_PALACE
             else -> TOURNAMENT_GREEN

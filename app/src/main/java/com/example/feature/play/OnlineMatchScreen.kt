@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Report
@@ -88,6 +89,8 @@ import com.example.ui.components.BoardAppearanceActionButton
 import com.example.ui.components.BoardAppearanceBottomSheet
 import com.example.ui.components.ChessBoardView
 import com.example.ui.components.ChessPieceVector
+import com.example.ui.components.MatchEndOutcomeInfo
+import com.example.ui.components.MatchEndResultDialog
 import com.example.ui.components.MicrophoneRationaleDialog
 import com.example.ui.components.PillTone
 import com.example.ui.components.ReportOrBlockUserDialog
@@ -95,6 +98,7 @@ import com.example.ui.components.RoyalPlayerAvatar
 import com.example.ui.components.RoyalSubScreenTopBar
 import com.example.ui.components.SoundEffectsToggleButton
 import com.example.ui.components.StatusPill
+import com.example.ui.components.resolveOnlineMatchEndInfo
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.RoyalBlue
 import com.example.ui.theme.RoyalChessThemeTokens
@@ -143,6 +147,14 @@ fun OnlineMatchScreen(
     var safetyConfirmationMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var micPermissionDeniedHint by rememberSaveable { mutableStateOf(false) }
     var isExitingWithAd by rememberSaveable { mutableStateOf(false) }
+    var dismissedResultDialog by rememberSaveable(roomCode) { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.isMatchOver) {
+        if (uiState.isMatchOver) {
+            showLeaveConfirmDialog = false
+            showResignDialog = false
+        }
+    }
 
     fun hasRecordAudioPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
@@ -288,6 +300,18 @@ fun OnlineMatchScreen(
         if (color == PieceColor.WHITE) uiState.whiteTimeMillis else uiState.blackTimeMillis
 
     val timeControl = TimeControl.fromId(session?.timeControlId ?: preferences.defaultTimeControl.id)
+    val matchEndInfo: MatchEndOutcomeInfo? = if (uiState.isMatchOver) {
+        resolveOnlineMatchEndInfo(
+            status = uiState.gameState.status,
+            endReason = session?.endReason,
+            winnerColorName = session?.winnerColor,
+            myColor = uiState.myColor,
+            whiteName = nameFor(PieceColor.WHITE),
+            blackName = nameFor(PieceColor.BLACK)
+        )
+    } else {
+        null
+    }
 
     Scaffold(
         modifier = modifier.testTag("online_match_screen"),
@@ -489,8 +513,10 @@ fun OnlineMatchScreen(
                 // Status + Post-Match Summary + Post-Match Banner Ad (never overlapping board)
                 OnlineMatchStatusCard(
                     uiState = uiState,
+                    matchEndInfo = matchEndInfo,
                     isVipAdFree = preferences.isVipActive,
-                    onReturnLobby = ::exitMatchWithOptionalInterstitial,
+                    onGoToHome = ::exitMatchWithOptionalInterstitial,
+                    onOpenResultSummary = { dismissedResultDialog = false },
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = if (isWide) 980.dp else 560.dp)
@@ -732,6 +758,18 @@ fun OnlineMatchScreen(
                 showReportBlockDialog = false
             },
             onDismiss = { showReportBlockDialog = false }
+        )
+    }
+
+    if (uiState.isMatchOver && matchEndInfo != null && !dismissedResultDialog) {
+        MatchEndResultDialog(
+            outcomeInfo = matchEndInfo,
+            eloDelta = uiState.lastRecordedEloDelta,
+            onGoToHome = ::exitMatchWithOptionalInterstitial,
+            onDismissToBoard = { dismissedResultDialog = true },
+            dialogTestTag = "online_match_end_dialog",
+            goHomeTestTag = "online_match_end_go_home_button",
+            viewBoardTestTag = "online_match_end_view_board_button"
         )
     }
 }
@@ -980,8 +1018,10 @@ private fun OnlinePlayerBanner(
 @Composable
 private fun OnlineMatchStatusCard(
     uiState: OnlineMatchUiState,
+    matchEndInfo: MatchEndOutcomeInfo?,
     isVipAdFree: Boolean,
-    onReturnLobby: () -> Unit,
+    onGoToHome: () -> Unit,
+    onOpenResultSummary: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isOver = uiState.isMatchOver
@@ -1020,7 +1060,8 @@ private fun OnlineMatchStatusCard(
                     val activeSideLabel = if (uiState.gameState.activeColor == PieceColor.WHITE) "White" else "Black"
                     Text(
                         text = when {
-                            isOver -> uiState.matchEndSummaryOverride ?: uiState.gameState.status.displaySummary()
+                            isOver -> matchEndInfo?.let { "${it.headline} — ${it.reason}" }
+                                ?: (uiState.matchEndSummaryOverride ?: uiState.gameState.status.displaySummary())
                             isCheck && isMyTurn -> "Check! Your Turn ($mySideLabel)"
                             isCheck -> "Check! Opponent ($activeSideLabel) to respond"
                             isMyTurn -> "Your Turn ($mySideLabel)"
@@ -1040,27 +1081,60 @@ private fun OnlineMatchStatusCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    } else if (uiState.lastRecordedEloDelta != null) {
-                        val sign = if (uiState.lastRecordedEloDelta >= 0) "+" else ""
-                        Text(
-                            text = "Rating Update: $sign${uiState.lastRecordedEloDelta} ELO",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = RoyalGold
-                        )
+                    } else {
+                        if (matchEndInfo != null) {
+                            Text(
+                                text = matchEndInfo.compactSummary(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = PureWhite.copy(alpha = 0.9f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (uiState.lastRecordedEloDelta != null) {
+                            val sign = if (uiState.lastRecordedEloDelta >= 0) "+" else ""
+                            Text(
+                                text = "Rating Update: $sign${uiState.lastRecordedEloDelta} ELO",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = RoyalGold
+                            )
+                        }
                     }
                 }
 
                 if (isOver) {
-                    Button(
-                        onClick = onReturnLobby,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = RoyalGold,
-                            contentColor = RoyalInk
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text("Back to Lobby", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(
+                            onClick = onOpenResultSummary,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "Result",
+                                color = PureWhite,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        }
+                        Button(
+                            onClick = onGoToHome,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = RoyalGold,
+                                contentColor = RoyalInk
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("online_return_home_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Home,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Go to Home",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
                     }
                 }
             }

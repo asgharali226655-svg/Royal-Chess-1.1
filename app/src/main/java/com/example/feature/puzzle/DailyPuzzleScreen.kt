@@ -22,7 +22,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Lightbulb
-import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -56,6 +55,7 @@ import com.example.data.preferences.PuzzleRewardResult
 import com.example.data.preferences.UserPreferences
 import com.example.ui.components.ChessBoardView
 import com.example.ui.components.PillTone
+import com.example.ui.components.RoyalCoinIcon
 import com.example.ui.components.RoyalCoinsBadge
 import com.example.ui.components.RoyalSubScreenTopBar
 import com.example.ui.components.StatusPill
@@ -397,12 +397,16 @@ private fun PuzzleControlPanel(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = if (newlyAwardedReward != null) Icons.Rounded.MonetizationOn else Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = if (newlyAwardedReward != null) RoyalGoldDeep else RoyalSuccess,
-                            modifier = Modifier.size(26.dp)
-                        )
+                        if (newlyAwardedReward != null) {
+                            RoyalCoinIcon(modifier = Modifier.size(26.dp))
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = RoyalSuccess,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = if (newlyAwardedReward != null) {

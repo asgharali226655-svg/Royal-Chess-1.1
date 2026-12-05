@@ -35,8 +35,15 @@ import com.example.core.chess.model.BoardState
 import com.example.core.chess.model.BoardTheme
 import com.example.core.chess.model.PieceStyle
 import com.example.core.chess.model.Square
+import com.example.ui.theme.BoardArcticSlateDark
+import com.example.ui.theme.BoardArcticSlateLight
 import com.example.ui.theme.BoardCheckHighlight
+import com.example.ui.theme.BoardClassicWoodDark
+import com.example.ui.theme.BoardClassicWoodLight
 import com.example.ui.theme.BoardDiamondSheen
+import com.example.ui.theme.BoardEmeraldMarbleDark
+import com.example.ui.theme.BoardEmeraldMarbleLight
+import com.example.ui.theme.BoardEmeraldMarbleVein
 import com.example.ui.theme.BoardEmeraldPalaceDark
 import com.example.ui.theme.BoardEmeraldPalaceLight
 import com.example.ui.theme.BoardImperialGoldVein
@@ -44,9 +51,15 @@ import com.example.ui.theme.BoardImperialMarbleDark
 import com.example.ui.theme.BoardImperialMarbleLight
 import com.example.ui.theme.BoardLastMoveDark
 import com.example.ui.theme.BoardLastMoveLight
+import com.example.ui.theme.BoardMidnightDarkDark
+import com.example.ui.theme.BoardMidnightDarkLight
 import com.example.ui.theme.BoardRoyalBlueDark
+import com.example.ui.theme.BoardRoyalBlueGoldDark
+import com.example.ui.theme.BoardRoyalBlueGoldLight
 import com.example.ui.theme.BoardRoyalBlueLight
 import com.example.ui.theme.BoardSelectedSquare
+import com.example.ui.theme.BoardSunsetAmberDark
+import com.example.ui.theme.BoardSunsetAmberLight
 import com.example.ui.theme.BoardTournamentGreenDark
 import com.example.ui.theme.BoardTournamentGreenLight
 import com.example.ui.theme.BoardWalnutDark
@@ -61,8 +74,14 @@ import com.example.ui.theme.RoyalGold
  */
 fun boardThemeColors(boardTheme: BoardTheme): Pair<Color, Color> = when (boardTheme) {
     BoardTheme.TOURNAMENT_GREEN -> BoardTournamentGreenLight to BoardTournamentGreenDark
+    BoardTheme.CLASSIC_WOOD -> BoardClassicWoodLight to BoardClassicWoodDark
+    BoardTheme.MIDNIGHT_DARK -> BoardMidnightDarkLight to BoardMidnightDarkDark
+    BoardTheme.ARCTIC_SLATE -> BoardArcticSlateLight to BoardArcticSlateDark
     BoardTheme.ROYAL_BLUE -> BoardRoyalBlueLight to BoardRoyalBlueDark
+    BoardTheme.SUNSET_AMBER -> BoardSunsetAmberLight to BoardSunsetAmberDark
+    BoardTheme.ROYAL_BLUE_GOLD -> BoardRoyalBlueGoldLight to BoardRoyalBlueGoldDark
     BoardTheme.CLASSIC_WALNUT -> BoardWalnutLight to BoardWalnutDark
+    BoardTheme.EMERALD_MARBLE -> BoardEmeraldMarbleLight to BoardEmeraldMarbleDark
     BoardTheme.IMPERIAL_GOLD_MARBLE -> BoardImperialMarbleLight to BoardImperialMarbleDark
     BoardTheme.EMERALD_DIAMOND_PALACE -> BoardEmeraldPalaceLight to BoardEmeraldPalaceDark
 }
@@ -110,6 +129,13 @@ fun ChessBoardView(
                 listOf(BoardDiamondSheen, Color(0xFF10B981), RoyalGold, BoardDiamondSheen)
             )
         )
+        BoardTheme.ROYAL_BLUE_GOLD -> BorderStroke(
+            width = 2.5.dp,
+            brush = Brush.linearGradient(
+                listOf(RoyalGold, Color(0xFF143C8A), RoyalGold, Color(0xFFFFE58F))
+            )
+        )
+        BoardTheme.MIDNIGHT_DARK -> BorderStroke(2.dp, Color(0xFF607494))
         else -> BorderStroke(2.dp, RoyalGold.copy(alpha = 0.82f))
     }
 
@@ -210,6 +236,30 @@ fun ChessBoardView(
                                                         end = Offset(size.width * 0.85f, size.height),
                                                         strokeWidth = (size.minDimension * 0.035f).coerceAtLeast(1f)
                                                     )
+                                                }
+                                                BoardTheme.EMERALD_MARBLE -> {
+                                                    val veinColor = if (isLight) {
+                                                        BoardEmeraldMarbleVein.copy(alpha = 0.22f)
+                                                    } else {
+                                                        BoardEmeraldMarbleVein.copy(alpha = 0.16f)
+                                                    }
+                                                    val phase = ((file * 5 + rank * 3) % 4) * 0.16f
+                                                    drawLine(
+                                                        color = veinColor,
+                                                        start = Offset(0f, size.height * (0.25f + phase * 0.35f)),
+                                                        end = Offset(size.width, size.height * (0.78f - phase * 0.3f)),
+                                                        strokeWidth = (size.minDimension * 0.028f).coerceAtLeast(1f)
+                                                    )
+                                                }
+                                                BoardTheme.ROYAL_BLUE_GOLD -> {
+                                                    if (!isLight) {
+                                                        drawLine(
+                                                            color = RoyalGold.copy(alpha = 0.16f),
+                                                            start = Offset(size.width * 0.12f, 0f),
+                                                            end = Offset(size.width, size.height * 0.88f),
+                                                            strokeWidth = (size.minDimension * 0.022f).coerceAtLeast(0.8f)
+                                                        )
+                                                    }
                                                 }
                                                 else -> Unit
                                             }
