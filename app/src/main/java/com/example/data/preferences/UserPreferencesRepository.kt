@@ -247,7 +247,7 @@ class UserPreferencesRepository(context: Context) {
         val cleanEmail = email.trim().lowercase()
         dataStore.edit { prefs ->
             val previousUid = prefs[Keys.LAST_CLOUD_UID].orEmpty()
-            val previousEmail = prefs[Keys.REGISTERED_EMAIL].orEmpty()
+            val previousEmail = prefs[Keys.REGISTERED_EMAIL].orEmpty().trim().lowercase()
             val switchingAccount = (previousUid.isNotBlank() && cleanUid.isNotBlank() && previousUid != cleanUid) ||
                 (previousUid.isBlank() && previousEmail.isNotBlank() && cleanEmail.isNotBlank() && previousEmail != cleanEmail)
             if (switchingAccount) {
@@ -266,6 +266,25 @@ class UserPreferencesRepository(context: Context) {
         }
     }
 
+    suspend fun ensureCloudSessionBound(uid: String, displayName: String, email: String) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return
+        val current = dataStore.data.first()
+        val storedUid = current[Keys.LAST_CLOUD_UID].orEmpty()
+        val storedLoggedIn = current[Keys.IS_LOGGED_IN] ?: false
+        val storedEmail = current[Keys.AUTH_EMAIL].orEmpty()
+        if (!storedLoggedIn || storedUid != cleanUid || storedEmail.isBlank()) {
+            val preservedName = current[Keys.DISPLAY_NAME]
+                ?.takeIf { it.isNotBlank() && it != "Royal Player" && it != "Guest Player" }
+                ?: displayName
+            syncAuthenticatedCloudSession(
+                uid = cleanUid,
+                displayName = preservedName,
+                email = email.ifBlank { storedEmail }
+            )
+        }
+    }
+
     suspend fun hydrateFromCloudProfile(
         displayName: String,
         regionCode: String,
@@ -280,6 +299,7 @@ class UserPreferencesRepository(context: Context) {
         puzzleStreak: Int,
         royalCoins: Int = UserPreferences.DEFAULT_WELCOME_COINS,
         isVip: Boolean = false,
+        vipProductId: String = "",
         forceAccountSync: Boolean = false
     ) {
         val resolvedAvatar = com.example.data.firebase.ProfileAvatarRepository.normalizeAvatarForCloud(
@@ -313,6 +333,11 @@ class UserPreferencesRepository(context: Context) {
             }
             if (isVip) {
                 prefs[Keys.IS_VIP_ACTIVE] = true
+                if (vipProductId.isNotBlank()) {
+                    prefs[Keys.VIP_PRODUCT_ID] = vipProductId
+                } else if (prefs[Keys.VIP_PRODUCT_ID].isNullOrBlank()) {
+                    prefs[Keys.VIP_PRODUCT_ID] = "royal_vip_yearly"
+                }
             } else if (forceAccountSync) {
                 prefs[Keys.IS_VIP_ACTIVE] = false
                 prefs[Keys.VIP_PRODUCT_ID] = ""

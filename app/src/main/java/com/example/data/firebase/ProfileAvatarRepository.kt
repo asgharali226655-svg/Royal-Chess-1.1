@@ -42,7 +42,7 @@ class ProfileAvatarRepository(
         private const val AVATAR_TARGET_SIZE_PX = 200
         private const val FALLBACK_SMALL_SIZE_PX = 160
         private const val MAX_RAW_JPEG_BYTES = 45 * 1024 // ~60 KB Base64, safely << 1 MiB Firestore limit
-        private const val MAX_AVATAR_CHAR_LENGTH = 150_000
+        private const val MAX_AVATAR_CHAR_LENGTH = 800_000
         private val COMPRESSION_QUALITIES = intArrayOf(75, 62, 50, 40, 30)
         private const val DATA_URI_PREFIX = "data:image/jpeg;base64,"
 
@@ -114,7 +114,12 @@ class ProfileAvatarRepository(
                 val decoded = Base64.decode(rawPayload, Base64.DEFAULT)
                 if (decoded.isNotEmpty()) decoded else null
             } catch (_: IllegalArgumentException) {
-                null
+                try {
+                    val decodedUrlSafe = Base64.decode(rawPayload, Base64.URL_SAFE)
+                    if (decodedUrlSafe.isNotEmpty()) decodedUrlSafe else null
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
             }
         }
 

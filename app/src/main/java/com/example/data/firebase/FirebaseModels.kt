@@ -27,12 +27,84 @@ data class CloudUserProfile(
     val puzzleStreak: Int = 0,
     val rankTitle: String = "Unranked",
     val royalCoins: Int = 50,
-    val isVip: Boolean = false
+    val isVip: Boolean = false,
+    val vipPlan: String = "",
+    val vipStatus: String = "",
+    val membership: String = "",
+    val vipProductId: String = ""
 ) {
+    companion object {
+        private val INACTIVE_STATUS_TOKENS = setOf(
+            "", "none", "standard", "free", "inactive", "expired", "revoked", "canceled", "cancelled", "false", "0"
+        )
+        private val ACTIVE_VIP_TOKENS = setOf(
+            "active", "vip", "approved", "enabled", "true", "royal_vip", "royal vip",
+            "royal vip pass", "royal vip monthly", "royal vip yearly",
+            "royal_vip_monthly", "royal_vip_yearly", "monthly", "yearly", "premium", "1"
+        )
+
+        fun resolveVipFromFields(
+            isVipFlag: Boolean? = null,
+            vipFlag: Boolean? = null,
+            vipStatus: String? = null,
+            membership: String? = null,
+            vipPlan: String? = null,
+            vipProductId: String? = null
+        ): Boolean {
+            if (isVipFlag == true || vipFlag == true) return true
+            val normalizedStatus = vipStatus?.trim()?.lowercase().orEmpty()
+            if (normalizedStatus in ACTIVE_VIP_TOKENS) return true
+            val normalizedMembership = membership?.trim()?.lowercase().orEmpty()
+            if (normalizedMembership in ACTIVE_VIP_TOKENS || normalizedMembership.contains("vip")) return true
+            val normalizedPlan = vipPlan?.trim()?.lowercase().orEmpty()
+            if (normalizedPlan.isNotBlank() && normalizedPlan !in INACTIVE_STATUS_TOKENS) return true
+            val normalizedProduct = vipProductId?.trim()?.lowercase().orEmpty()
+            if (normalizedProduct.isNotBlank() && normalizedProduct !in INACTIVE_STATUS_TOKENS) return true
+            return false
+        }
+
+        fun resolveVipProductId(
+            isVip: Boolean,
+            vipPlan: String? = null,
+            vipProductId: String? = null,
+            membership: String? = null
+        ): String {
+            if (!isVip) return ""
+            val combined = listOfNotNull(vipProductId, vipPlan, membership)
+                .joinToString(" ")
+                .trim()
+                .lowercase()
+            return when {
+                combined.contains("month") -> "royal_vip_monthly"
+                combined.contains("year") || combined.contains("annual") -> "royal_vip_yearly"
+                !vipProductId.isNullOrBlank() -> vipProductId.trim()
+                !vipPlan.isNullOrBlank() -> vipPlan.trim()
+                else -> "royal_vip_yearly"
+            }
+        }
+    }
+
     val resolvedPhotoUrl: String
         get() = ProfileAvatarRepository.normalizeAvatarForCloud(avatarUrl, photoUrl, avatarBase64)
 
-    fun toFirestoreMap(): Map<String, Any> = buildMap {
+    val effectiveIsVip: Boolean
+        get() = resolveVipFromFields(
+            isVipFlag = isVip,
+            vipStatus = vipStatus,
+            membership = membership,
+            vipPlan = vipPlan,
+            vipProductId = vipProductId
+        )
+
+    val effectiveVipProductId: String
+        get() = resolveVipProductId(
+            isVip = effectiveIsVip,
+            vipPlan = vipPlan,
+            vipProductId = vipProductId,
+            membership = membership
+        )
+
+    fun toFirestoreMap(includeInactiveVip: Boolean = false): Map<String, Any> = buildMap {
         put("displayName", displayName)
         put("email", email)
         put("regionCode", regionCode)
@@ -54,7 +126,15 @@ data class CloudUserProfile(
         put("puzzleStreak", puzzleStreak)
         put("rankTitle", rankTitle)
         put("royalCoins", royalCoins)
-        put("isVip", isVip)
+        if (effectiveIsVip) {
+            put("isVip", true)
+            if (effectiveVipProductId.isNotBlank()) {
+                put("vipProductId", effectiveVipProductId)
+            }
+        } else if (includeInactiveVip) {
+            put("isVip", false)
+            put("vipProductId", "")
+        }
         put("updatedAt", FieldValue.serverTimestamp())
     }
 }

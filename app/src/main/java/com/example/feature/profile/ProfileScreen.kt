@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Feedback
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Policy
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.AlertDialog
@@ -58,6 +60,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -65,6 +68,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.core.ads.UnityAdsManager
 import com.example.core.chess.lessons.LessonCatalog
@@ -119,6 +123,7 @@ fun ProfileScreen(
 ) {
     val context = LocalContext.current
     val hostActivity = remember(context) { context.findProfileHostActivity() }
+    val unityAdsState by UnityAdsManager.state.collectAsStateWithLifecycle()
     val extended = RoyalChessThemeTokens.extendedColors
     var showEditDialog by rememberSaveable { mutableStateOf(false) }
     var showSignOutDialog by rememberSaveable { mutableStateOf(false) }
@@ -126,7 +131,7 @@ fun ProfileScreen(
     var rewardedAdMessage by rememberSaveable { mutableStateOf<String?>(null) }
     val scrollState = rememberScrollState()
 
-    LaunchedEffect(preferences.isLoggedIn) {
+    LaunchedEffect(preferences.isLoggedIn, isCloudAuthSignedIn) {
         onRefreshProfile()
     }
 
@@ -410,16 +415,19 @@ fun ProfileScreen(
                     }
                 }
 
-                RoyalWideActionCard(
-                    title = "Watch Ad for +25 Royal Coins",
-                    subtitle = rewardedAdMessage ?: "Watch a short Unity rewarded video to earn +25 Royal Coins synced to Firebase",
-                    icon = Icons.Rounded.PlayCircle,
-                    badgeText = "+25 COINS",
-                    badgeTone = PillTone.GOLD,
-                    iconTint = RoyalGoldDeep,
-                    iconBackground = extended.goldContainer,
-                    testTag = "profile_watch_ad_coins_card",
-                    onClick = {
+                val triggerRewardedAd = {
+                    if (unityAdsState.canRetryRewarded) {
+                        UnityAdsManager.retryRewardedCoinsAd(
+                            activity = hostActivity,
+                            onRewardEarned = { amount ->
+                                onWatchRewardedAdCoins(amount)
+                                rewardedAdMessage = "+$amount Royal Coins credited to your Firebase balance!"
+                            },
+                            onStatusMessage = { msg ->
+                                rewardedAdMessage = msg
+                            }
+                        )
+                    } else {
                         UnityAdsManager.showRewardedCoinsAd(
                             activity = hostActivity,
                             onRewardEarned = { amount ->
@@ -431,7 +439,123 @@ fun ProfileScreen(
                             }
                         )
                     }
-                )
+                }
+
+                Surface(
+                    onClick = triggerRewardedAd,
+                    enabled = !unityAdsState.isShowingAd && !unityAdsState.isLoadingRewarded,
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, extended.cardBorder),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_watch_ad_coins_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(extended.goldContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayCircle,
+                                    contentDescription = null,
+                                    tint = RoyalGoldDeep,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Watch Ad for +25 Royal Coins",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = rewardedAdMessage
+                                        ?: unityAdsState.rewardedStatusMessage
+                                        ?: "Watch a short Unity rewarded video to earn +25 Royal Coins synced to Firebase",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StatusPill(text = "+25 COINS", tone = PillTone.GOLD)
+
+                            Button(
+                                onClick = triggerRewardedAd,
+                                enabled = !unityAdsState.isShowingAd && !unityAdsState.isLoadingRewarded,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = RoyalBlue,
+                                    contentColor = PureWhite
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("profile_watch_ad_action_button")
+                            ) {
+                                when {
+                                    unityAdsState.isShowingAd || unityAdsState.isLoadingRewarded -> {
+                                        CircularProgressIndicator(
+                                            color = PureWhite,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Loading...",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                        )
+                                    }
+                                    unityAdsState.canRetryRewarded -> {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Retry",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                        )
+                                    }
+                                    else -> {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayCircle,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Watch Ad",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
 
                 RoyalWideActionCard(
                     title = if (preferences.isVipActive) "Royal VIP Pass Active" else "Upgrade to Royal VIP Pass",

@@ -41,6 +41,7 @@ import com.example.data.preferences.PuzzleRewardResult
 import com.example.data.preferences.ThemeUnlockResult
 import com.example.data.preferences.UserPreferences
 import com.example.data.preferences.UserPreferencesRepository
+import com.google.firebase.auth.FirebaseAuth
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -89,6 +90,15 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
     private val _isCloudAuthSignedIn = MutableStateFlow(authRepository.currentCloudUid() != null)
     val isCloudAuthSignedIn: StateFlow<Boolean> = _isCloudAuthSignedIn.asStateFlow()
 
+    private val _currentCloudUid = MutableStateFlow(authRepository.currentCloudUid().orEmpty())
+    val currentCloudUid: StateFlow<String> = _currentCloudUid.asStateFlow()
+
+    private val _isRefreshingVipStatus = MutableStateFlow(false)
+    val isRefreshingVipStatus: StateFlow<Boolean> = _isRefreshingVipStatus.asStateFlow()
+
+    private val _vipRefreshMessage = MutableStateFlow<String?>(null)
+    val vipRefreshMessage: StateFlow<String?> = _vipRefreshMessage.asStateFlow()
+
     val billingState: StateFlow<BillingUiState> = billingManager.state
 
     private val _isSubmittingFeedback = MutableStateFlow(false)
@@ -109,17 +119,39 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
             initialValue = UserPreferences()
         )
 
+    private var authStateListener: FirebaseAuth.AuthStateListener? = null
+
     init {
         billingManager.connectAndSync()
-        // Hydrate photoUrl, ELO, and Royal Coins from Firestore on app startup for signed-in users
+        registerFirebaseAuthListener()
+        // Hydrate photoUrl, ELO, VIP status, and Royal Coins from Firestore on app startup for signed-in users
         refreshCloudProfile()
+    }
+
+    private fun registerFirebaseAuthListener() {
+        if (!isCloudSyncConfigured) return
+        runCatching {
+            val auth = FirebaseAuth.getInstance()
+            val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+                val uid = firebaseAuth.currentUser?.uid.orEmpty()
+                val hadUid = _currentCloudUid.value
+                _currentCloudUid.value = uid
+                _isCloudAuthSignedIn.value = uid.isNotBlank()
+                if (uid.isNotBlank() && uid != hadUid) {
+                    refreshCloudProfile()
+                }
+            }
+            authStateListener = listener
+            auth.addAuthStateListener(listener)
+        }
     }
 
     fun refreshCloudProfile() {
         viewModelScope.launch {
-            val hasCloudUser = authRepository.currentCloudUid() != null
-            _isCloudAuthSignedIn.value = hasCloudUser
-            if (hasCloudUser) {
+            val uid = authRepository.currentCloudUid().orEmpty()
+            _currentCloudUid.value = uid
+            _isCloudAuthSignedIn.value = uid.isNotBlank()
+            if (uid.isNotBlank()) {
                 syncProfileAfterAuth()
             }
         }
@@ -146,6 +178,15 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _isAuthBusy = MutableStateFlow(false)
     val isAuthBusy: StateFlow<Boolean> = _isAuthBusy.asStateFlow()
+
+    private val _isSendingPasswordReset = MutableStateFlow(false)
+    val isSendingPasswordReset: StateFlow<Boolean> = _isSendingPasswordReset.asStateFlow()
+
+    private val _passwordResetFeedback = MutableStateFlow<String?>(null)
+    val passwordResetFeedback: StateFlow<String?> = _passwordResetFeedback.asStateFlow()
+
+    private val _passwordResetIsError = MutableStateFlow(false)
+    val passwordResetIsError: StateFlow<Boolean> = _passwordResetIsError.asStateFlow()
 
     private val _isAvatarUploading = MutableStateFlow(false)
     val isAvatarUploading: StateFlow<Boolean> = _isAvatarUploading.asStateFlow()
@@ -181,6 +222,32 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
 
     fun clearAuthError() {
         _authError.value = null
+    }
+
+    fun clearPasswordResetFeedback() {
+        _passwordResetFeedback.value = null
+        _passwordResetIsError.value = false
+    }
+
+    fun sendPasswordResetEmail(email: String) {
+        if (_isSendingPasswordReset.value) return
+        viewModelScope.launch {
+            _isSendingPasswordReset.value = true
+            _passwordResetFeedback.value = null
+            _passwordResetIsError.value = false
+            when (val result = authRepository.sendPasswordResetEmail(email)) {
+                is AuthResult.Success -> {
+                    _passwordResetIsError.value = false
+                    _passwordResetFeedback.value =
+                        "Password reset email sent to ${email.trim().lowercase()}. Check your inbox or spam folder."
+                }
+                is AuthResult.Error -> {
+                    _passwordResetIsError.value = true
+                    _passwordResetFeedback.value = result.message
+                }
+            }
+            _isSendingPasswordReset.value = false
+        }
     }
 
     fun clearAccountActionError() {
@@ -441,7 +508,9 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
             _authError.value = null
             when (val result = authRepository.signIn(email, password)) {
                 is AuthResult.Success -> {
-                    _isCloudAuthSignedIn.value = authRepository.currentCloudUid() != null
+                    val uid = authRepository.currentCloudUid().orEmpty()
+                    _currentCloudUid.value = uid
+                    _isCloudAuthSignedIn.value = uid.isNotBlank()
                     syncProfileAfterAuth(forceAccountSync = true)
                     _isAuthBusy.value = false
                     onSuccess()
@@ -460,7 +529,9 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
             _authError.value = null
             when (val result = authRepository.createAccount(displayName, email, password)) {
                 is AuthResult.Success -> {
-                    _isCloudAuthSignedIn.value = authRepository.currentCloudUid() != null
+                    val uid = authRepository.currentCloudUid().orEmpty()
+                    _currentCloudUid.value = uid
+                    _isCloudAuthSignedIn.value = uid.isNotBlank()
                     syncProfileAfterAuth()
                     _isAuthBusy.value = false
                     onSuccess()
@@ -478,6 +549,7 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
             _isAuthBusy.value = true
             _authError.value = null
             authRepository.continueAsGuest()
+            _currentCloudUid.value = ""
             _isCloudAuthSignedIn.value = false
             _isAuthBusy.value = false
             onSuccess()
@@ -487,7 +559,12 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
     fun signOut(onSignedOut: () -> Unit) {
         viewModelScope.launch {
             authRepository.signOut()
+            _currentCloudUid.value = ""
             _isCloudAuthSignedIn.value = false
+            _vipRefreshMessage.value = null
+            _avatarFeedback.value = null
+            _passwordResetFeedback.value = null
+            _passwordResetIsError.value = false
             onSignedOut()
         }
     }
@@ -561,6 +638,70 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
 
     fun clearBillingStatus() {
         billingManager.clearStatusMessage()
+        _vipRefreshMessage.value = null
+    }
+
+    fun refreshVipStatusFromCloud() {
+        if (_isRefreshingVipStatus.value) return
+        viewModelScope.launch {
+            _isRefreshingVipStatus.value = true
+            _vipRefreshMessage.value = "Checking Cloud Firestore for your Royal VIP status..."
+            val uid = authRepository.currentCloudUid()
+            _currentCloudUid.value = uid.orEmpty()
+            _isCloudAuthSignedIn.value = !uid.isNullOrBlank()
+
+            if (!cloudSyncRepository.isCloudFirestoreAvailable) {
+                _vipRefreshMessage.value = "Cloud Firestore is unavailable in this build. Please install a Firebase-configured build."
+                _isRefreshingVipStatus.value = false
+                return@launch
+            }
+            if (uid.isNullOrBlank()) {
+                _vipRefreshMessage.value = "Sign in to your Royal Chess account first so we can verify and sync your VIP status from Cloud Firestore."
+                _isRefreshingVipStatus.value = false
+                return@launch
+            }
+
+            val remote = cloudSyncRepository.fetchUserProfile()
+            if (remote == null) {
+                _vipRefreshMessage.value = "Could not reach Cloud Firestore right now. Check your internet connection and tap Refresh VIP Status again."
+                _isRefreshingVipStatus.value = false
+                return@launch
+            }
+
+            val vipActive = remote.effectiveIsVip
+            val resolvedProductId = remote.effectiveVipProductId
+            preferencesRepository.hydrateFromCloudProfile(
+                displayName = remote.displayName,
+                regionCode = remote.regionCode,
+                avatarUrl = remote.avatarUrl,
+                photoUrl = remote.resolvedPhotoUrl,
+                gamesPlayed = remote.gamesPlayed,
+                gamesWon = remote.gamesWon,
+                gamesDrawn = remote.gamesDrawn,
+                gamesLost = remote.gamesLost,
+                elo = remote.elo,
+                puzzlesSolvedCount = remote.puzzlesSolvedCount,
+                puzzleStreak = remote.puzzleStreak,
+                royalCoins = remote.royalCoins,
+                isVip = vipActive,
+                vipProductId = resolvedProductId,
+                forceAccountSync = true
+            )
+            AdManager.setVipAdFree(vipActive)
+            UnityAdsManager.setVipAdFree(vipActive)
+
+            _vipRefreshMessage.value = if (vipActive) {
+                "Royal VIP Pass is Active! All VIP boards & pieces, VIP Crown badge, 2x puzzle coins & ad-free play are unlocked."
+            } else {
+                "VIP status checked: Standard plan. After sending your EasyPaisa or NBP Bank Transfer screenshot on WhatsApp, tap Refresh VIP Status once confirmed."
+            }
+            _isRefreshingVipStatus.value = false
+        }
+    }
+
+    fun resolveVipAccountUid(): String {
+        val cloudUid = _currentCloudUid.value.ifBlank { authRepository.currentCloudUid().orEmpty() }
+        return cloudUid.ifBlank { resolveSupportUserId() }
     }
 
     fun creditRewardedAdCoins(amount: Int = UnityAdsManager.REWARDED_COINS_AMOUNT) {
@@ -578,7 +719,7 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
             AdManager.setVipAdFree(isActive)
             UnityAdsManager.setVipAdFree(isActive)
             val updated = preferencesRepository.userPreferencesFlow.first()
-            cloudSyncRepository.pushUserProfileAndStanding(updated)
+            cloudSyncRepository.pushUserProfileAndStanding(updated, syncVipStatusToCloud = true)
         }
     }
 
@@ -724,8 +865,21 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
 
     private suspend fun syncProfileAfterAuth(forceAccountSync: Boolean = false) {
         if (!cloudSyncRepository.isCloudFirestoreAvailable) return
+        val firebaseUser = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+        if (firebaseUser != null) {
+            val fallbackEmail = firebaseUser.email.orEmpty()
+            val fallbackName = firebaseUser.displayName?.takeIf { it.isNotBlank() }
+                ?: fallbackEmail.substringBefore("@").replaceFirstChar { it.uppercase() }
+            preferencesRepository.ensureCloudSessionBound(
+                uid = firebaseUser.uid,
+                displayName = fallbackName,
+                email = fallbackEmail
+            )
+        }
         val remote = cloudSyncRepository.fetchUserProfile()
         if (remote != null) {
+            val vipActive = remote.effectiveIsVip
+            val vipProduct = remote.effectiveVipProductId
             preferencesRepository.hydrateFromCloudProfile(
                 displayName = remote.displayName,
                 regionCode = remote.regionCode,
@@ -739,9 +893,12 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
                 puzzlesSolvedCount = remote.puzzlesSolvedCount,
                 puzzleStreak = remote.puzzleStreak,
                 royalCoins = remote.royalCoins,
-                isVip = remote.isVip,
+                isVip = vipActive,
+                vipProductId = vipProduct,
                 forceAccountSync = forceAccountSync
             )
+            AdManager.setVipAdFree(vipActive)
+            UnityAdsManager.setVipAdFree(vipActive)
         }
         val latest = preferencesRepository.userPreferencesFlow.first()
         cloudSyncRepository.pushUserProfileAndStanding(latest)
@@ -749,6 +906,10 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
 
     override fun onCleared() {
         super.onCleared()
+        authStateListener?.let { listener ->
+            runCatching { FirebaseAuth.getInstance().removeAuthStateListener(listener) }
+        }
+        authStateListener = null
         matchmakingJob?.cancel()
         friendRoomWatcherJob?.cancel()
         billingManager.release()

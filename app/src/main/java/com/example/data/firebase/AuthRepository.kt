@@ -23,6 +23,7 @@ interface AuthRepository {
     fun currentCloudUid(): String?
     suspend fun signIn(email: String, password: String): AuthResult
     suspend fun createAccount(displayName: String, email: String, password: String): AuthResult
+    suspend fun sendPasswordResetEmail(email: String): AuthResult
     suspend fun continueAsGuest()
     suspend fun signOut()
     suspend fun deleteAccount(
@@ -112,6 +113,29 @@ class HybridAuthRepository(
         } catch (e: Exception) {
             Log.w(TAG, "Firebase createAccount error: ${e.message}")
             AuthResult.Error(e.localizedMessage ?: "Could not create account. Please try again.")
+        }
+    }
+
+    override suspend fun sendPasswordResetEmail(email: String): AuthResult {
+        val cleanEmail = email.trim().lowercase()
+        val emailParts = cleanEmail.split("@")
+        if (emailParts.size != 2 || emailParts[0].isBlank() || !emailParts[1].contains(".")) {
+            return AuthResult.Error("Please enter a valid email address.")
+        }
+        if (!isCloudAuthAvailable) {
+            return AuthResult.Error("Password reset requires Firebase Authentication (cloud sync is unavailable in local mode).")
+        }
+
+        return try {
+            FirebaseAuth.getInstance().sendPasswordResetEmail(cleanEmail).awaitResult()
+            AuthResult.Success
+        } catch (e: FirebaseAuthInvalidUserException) {
+            AuthResult.Error("No Royal Chess account is registered with this email address.")
+        } catch (e: FirebaseAuthInvalidCredentialsException) {
+            AuthResult.Error("Please enter a valid email address.")
+        } catch (e: Exception) {
+            Log.w(TAG, "Firebase sendPasswordResetEmail error: ${e.message}")
+            AuthResult.Error(e.localizedMessage ?: "Could not send password reset email. Check your connection and try again.")
         }
     }
 

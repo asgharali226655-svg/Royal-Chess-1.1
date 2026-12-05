@@ -1,6 +1,8 @@
 package com.example
 
 import com.example.core.ads.UnityAdsManager
+import com.example.core.billing.BillingUiState
+import com.example.core.billing.RoyalVipPaymentConfig
 import com.example.core.chess.engine.ChessRulesEngine
 import com.example.core.chess.engine.GameStatus
 import com.example.core.chess.engine.UciMoveCodec
@@ -172,9 +174,69 @@ class OnlineMatchCodecTest {
     @Test
     fun unityAdsAndMatchmakingConfigurationMatchRequirements() {
         assertEquals("600484667", UnityAdsManager.UNITY_ANDROID_GAME_ID)
-        assertEquals("Interstitial_Android", UnityAdsManager.PLACEMENT_INTERSTITIAL)
-        assertEquals("Rewarded_Android", UnityAdsManager.PLACEMENT_REWARDED)
+        assertEquals("BP_Interstitial_Android", UnityAdsManager.PLACEMENT_INTERSTITIAL)
+        assertEquals("BP_Rewarded_Android", UnityAdsManager.PLACEMENT_REWARDED)
+        assertEquals("BP_Banner_Android", UnityAdsManager.PLACEMENT_BANNER)
         assertEquals(25, UnityAdsManager.REWARDED_COINS_AMOUNT)
         assertEquals(15, OnlineMatchRepository.GLOBAL_MATCHMAKING_TIMEOUT_SECONDS)
+    }
+
+    @Test
+    fun vipPlansUsePkrPricingAndWhatsAppProofIncludesUserDetails() {
+        val plans = BillingUiState.defaultFallbackPlans()
+        assertEquals(2, plans.size)
+        val yearly = plans.first { it.productId == BillingUiState.PRODUCT_ROYAL_VIP_YEARLY }
+        val monthly = plans.first { it.productId == BillingUiState.PRODUCT_ROYAL_VIP_MONTHLY }
+
+        assertEquals("PKR 2,999", yearly.formattedPrice)
+        assertEquals("/ year", yearly.periodLabel)
+        assertEquals("BEST VALUE", yearly.badgeText)
+        assertEquals("PKR 499", monthly.formattedPrice)
+        assertEquals("/ month", monthly.periodLabel)
+
+        assertEquals("Asghar Ali", RoyalVipPaymentConfig.EASYPAISA_ACCOUNT_TITLE)
+        assertEquals("03430974092", RoyalVipPaymentConfig.EASYPAISA_MOBILE_NUMBER)
+        assertEquals("National Bank of Pakistan (NBP)", RoyalVipPaymentConfig.BANK_NAME)
+        assertEquals("Asghar Ali", RoyalVipPaymentConfig.BANK_ACCOUNT_TITLE)
+        assertEquals("PK59NBPA1327004517611244", RoyalVipPaymentConfig.BANK_IBAN)
+
+        val message = RoyalVipPaymentConfig.buildWhatsAppProofMessage(
+            displayName = "AsgharALi",
+            email = "mrali66475@gmail.com",
+            userUid = "uid_12345",
+            selectedProductId = BillingUiState.PRODUCT_ROYAL_VIP_YEARLY
+        )
+        assertTrue(message.contains("AsgharALi"))
+        assertTrue(message.contains("mrali66475@gmail.com"))
+        assertTrue(message.contains("uid_12345"))
+        assertTrue(message.contains("Royal VIP Yearly - PKR 2,999"))
+
+        val url = RoyalVipPaymentConfig.buildWhatsAppProofUrl(
+            displayName = "AsgharALi",
+            email = "mrali66475@gmail.com",
+            userUid = "uid_12345",
+            selectedProductId = BillingUiState.PRODUCT_ROYAL_VIP_MONTHLY
+        )
+        assertTrue(url.startsWith("https://wa.me/923434213950?text="))
+        assertTrue(url.contains("Royal%20VIP%20Monthly%20-%20PKR%20499"))
+    }
+
+    @Test
+    fun cloudUserProfileResolvesVipAcrossSupportedFirestoreFields() {
+        assertTrue(CloudUserProfile.resolveVipFromFields(isVipFlag = true))
+        assertTrue(CloudUserProfile.resolveVipFromFields(vipFlag = true))
+        assertTrue(CloudUserProfile.resolveVipFromFields(vipStatus = "active"))
+        assertTrue(CloudUserProfile.resolveVipFromFields(membership = "Royal VIP Pass"))
+        assertTrue(CloudUserProfile.resolveVipFromFields(vipPlan = "Royal VIP Yearly"))
+        assertFalse(CloudUserProfile.resolveVipFromFields(isVipFlag = false, membership = "Standard", vipStatus = "none"))
+
+        assertEquals(
+            "royal_vip_monthly",
+            CloudUserProfile.resolveVipProductId(isVip = true, vipPlan = "Royal VIP Monthly")
+        )
+        assertEquals(
+            "royal_vip_yearly",
+            CloudUserProfile.resolveVipProductId(isVip = true, vipPlan = "Royal VIP Yearly")
+        )
     }
 }

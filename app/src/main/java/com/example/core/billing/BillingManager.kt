@@ -28,6 +28,72 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+
+object RoyalVipPaymentConfig {
+    const val EASYPAISA_ACCOUNT_TITLE = "Asghar Ali"
+    const val EASYPAISA_MOBILE_NUMBER = "03430974092"
+
+    const val BANK_NAME = "National Bank of Pakistan (NBP)"
+    const val BANK_ACCOUNT_TITLE = "Asghar Ali"
+    const val BANK_IBAN = "PK59NBPA1327004517611244"
+
+    const val WHATSAPP_NUMBER_INTL = "923434213950"
+    const val WHATSAPP_DISPLAY_NUMBER = "+92 343 4213950"
+
+    const val PLAN_MONTHLY_LABEL = "Royal VIP Monthly - PKR 499"
+    const val PLAN_YEARLY_LABEL = "Royal VIP Yearly - PKR 2,999"
+
+    fun formatSelectedPlanLabel(productId: String): String {
+        return when (productId) {
+            BillingUiState.PRODUCT_ROYAL_VIP_MONTHLY -> PLAN_MONTHLY_LABEL
+            else -> PLAN_YEARLY_LABEL
+        }
+    }
+
+    fun buildWhatsAppProofMessage(
+        displayName: String,
+        email: String,
+        userUid: String,
+        selectedProductId: String
+    ): String {
+        val cleanName = displayName.trim().ifBlank { "Royal Player" }
+        val cleanEmail = email.trim().ifBlank { "Not signed in (Guest)" }
+        val cleanUid = userUid.trim().ifBlank { "Unavailable" }
+        val planLabel = formatSelectedPlanLabel(selectedProductId)
+
+        return buildString {
+            appendLine("Assalam-o-Alaikum,")
+            appendLine("I am sharing my Royal Chess VIP payment screenshot for verification:")
+            appendLine()
+            appendLine("Display Name: $cleanName")
+            appendLine("Email: $cleanEmail")
+            appendLine("Account UID: $cleanUid")
+            appendLine("Selected VIP Plan: $planLabel")
+            appendLine()
+            append("Please activate Royal VIP Pass on my account. Thank you!")
+        }
+    }
+
+    fun buildWhatsAppProofUrl(
+        displayName: String,
+        email: String,
+        userUid: String,
+        selectedProductId: String
+    ): String {
+        val message = buildWhatsAppProofMessage(
+            displayName = displayName,
+            email = email,
+            userUid = userUid,
+            selectedProductId = selectedProductId
+        )
+        val encoded = URLEncoder.encode(message, StandardCharsets.UTF_8.name())
+            .replace("+", "%20")
+        return "https://wa.me/$WHATSAPP_NUMBER_INTL?text=$encoded"
+    }
+}
+
 @Immutable
 data class VipPlanOption(
     val productId: String,
@@ -58,17 +124,17 @@ data class BillingUiState(
             VipPlanOption(
                 productId = PRODUCT_ROYAL_VIP_YEARLY,
                 title = "Royal VIP Yearly",
-                subtitle = "Best Value • Save 40%",
-                formattedPrice = "$29.99",
+                subtitle = "Best Value • Save 50% (PKR 250/mo)",
+                formattedPrice = "PKR 2,999",
                 periodLabel = "/ year",
-                badgeText = "MOST POPULAR",
+                badgeText = "BEST VALUE",
                 isStoreBacked = false
             ),
             VipPlanOption(
                 productId = PRODUCT_ROYAL_VIP_MONTHLY,
                 title = "Royal VIP Monthly",
-                subtitle = "Flexible monthly subscription",
-                formattedPrice = "$3.99",
+                subtitle = "Flexible monthly pass",
+                formattedPrice = "PKR 499",
                 periodLabel = "/ month",
                 badgeText = null,
                 isStoreBacked = false
@@ -403,28 +469,8 @@ class BillingManager(
 
         cachedProductDetails = detailsList.associateBy { it.productId }
 
-        val updatedPlans = SUBSCRIPTION_PRODUCT_IDS.mapNotNull { id ->
-            val fallback = BillingUiState.defaultFallbackPlans().firstOrNull { it.productId == id }
-            val storeDetails = cachedProductDetails[id]
-            val pricingPhase = storeDetails?.subscriptionOfferDetails
-                ?.firstOrNull { !it.offerToken.isNullOrBlank() }
-                ?.pricingPhases
-                ?.pricingPhaseList
-                ?.firstOrNull()
-
-            if (storeDetails != null && pricingPhase != null && fallback != null) {
-                fallback.copy(
-                    formattedPrice = pricingPhase.formattedPrice,
-                    isStoreBacked = true
-                )
-            } else {
-                fallback
-            }
-        }
-
-        if (updatedPlans.isNotEmpty()) {
-            _state.update { it.copy(plans = updatedPlans) }
-        }
+        // Preserve PKR VIP plan pricing (PKR 499 / month and PKR 2,999 / year) for EasyPaisa / Bank Transfer.
+        _state.update { it.copy(plans = BillingUiState.defaultFallbackPlans()) }
     }
 
     private suspend fun queryActiveSubscriptions(userTriggeredRestore: Boolean) {
@@ -519,16 +565,7 @@ class BillingManager(
     }
 
     private fun unavailableProductMessage(productId: String, networkLikely: Boolean): String {
-        val base = if (networkLikely) {
-            "Google Play Store is not reachable right now. Ensure you are signed into Google Play with an active connection and try again."
-        } else {
-            "Royal VIP plan ($productId) is unavailable in this build. Subscriptions require Google Play Internal/Closed Testing or Production with active Play Console products."
-        }
-        return if (BuildConfig.DEBUG) {
-            "$base (Debug tip: you can also test VIP perks with the preview switch below.)"
-        } else {
-            base
-        }
+        return "Pay via EasyPaisa or NBP Bank Transfer below (${RoyalVipPaymentConfig.formatSelectedPlanLabel(productId)}), then send your payment screenshot on WhatsApp for fast activation."
     }
 
     private fun friendlyBillingError(result: BillingResult): String {

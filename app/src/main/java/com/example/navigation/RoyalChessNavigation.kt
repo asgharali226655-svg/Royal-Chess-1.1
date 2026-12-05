@@ -149,6 +149,9 @@ fun RoyalChessApp(
     val isPrefsLoaded by viewModel.isLoaded.collectAsStateWithLifecycle()
     val authError by viewModel.authError.collectAsStateWithLifecycle()
     val isAuthBusy by viewModel.isAuthBusy.collectAsStateWithLifecycle()
+    val isSendingPasswordReset by viewModel.isSendingPasswordReset.collectAsStateWithLifecycle()
+    val passwordResetFeedback by viewModel.passwordResetFeedback.collectAsStateWithLifecycle()
+    val passwordResetIsError by viewModel.passwordResetIsError.collectAsStateWithLifecycle()
     val isAvatarUploading by viewModel.isAvatarUploading.collectAsStateWithLifecycle()
     val avatarFeedback by viewModel.avatarFeedback.collectAsStateWithLifecycle()
     val isDeletingAccount by viewModel.isDeletingAccount.collectAsStateWithLifecycle()
@@ -160,6 +163,9 @@ fun RoyalChessApp(
     val generatedFriendRoomCode by viewModel.generatedFriendRoomCode.collectAsStateWithLifecycle()
     val globalMatchmakingState by viewModel.globalMatchmakingState.collectAsStateWithLifecycle()
     val billingState by viewModel.billingState.collectAsStateWithLifecycle()
+    val isRefreshingVipStatus by viewModel.isRefreshingVipStatus.collectAsStateWithLifecycle()
+    val vipRefreshMessage by viewModel.vipRefreshMessage.collectAsStateWithLifecycle()
+    val currentCloudUid by viewModel.currentCloudUid.collectAsStateWithLifecycle()
     val isSubmittingFeedback by viewModel.isSubmittingFeedback.collectAsStateWithLifecycle()
     val isCloudAuthSignedIn by viewModel.isCloudAuthSignedIn.collectAsStateWithLifecycle()
     val isCloudSyncConfigured = viewModel.isCloudSyncConfigured
@@ -267,6 +273,9 @@ fun RoyalChessApp(
                         isPrefsLoaded = isPrefsLoaded,
                         authError = authError,
                         isAuthBusy = isAuthBusy,
+                        isSendingPasswordReset = isSendingPasswordReset,
+                        passwordResetFeedback = passwordResetFeedback,
+                        passwordResetIsError = passwordResetIsError,
                         isAvatarUploading = isAvatarUploading,
                         avatarFeedback = avatarFeedback,
                         isDeletingAccount = isDeletingAccount,
@@ -282,6 +291,7 @@ fun RoyalChessApp(
                         },
                         onOpenVipPass = {
                             viewModel.clearBillingStatus()
+                            viewModel.refreshCloudProfile()
                             showVipPassSheet = true
                         },
                         onOpenFeedbackDialog = {
@@ -347,6 +357,9 @@ fun RoyalChessApp(
                         isPrefsLoaded = isPrefsLoaded,
                         authError = authError,
                         isAuthBusy = isAuthBusy,
+                        isSendingPasswordReset = isSendingPasswordReset,
+                        passwordResetFeedback = passwordResetFeedback,
+                        passwordResetIsError = passwordResetIsError,
                         isAvatarUploading = isAvatarUploading,
                         avatarFeedback = avatarFeedback,
                         isDeletingAccount = isDeletingAccount,
@@ -362,6 +375,7 @@ fun RoyalChessApp(
                         },
                         onOpenVipPass = {
                             viewModel.clearBillingStatus()
+                            viewModel.refreshCloudProfile()
                             showVipPassSheet = true
                         },
                         onOpenFeedbackDialog = {
@@ -408,11 +422,13 @@ fun RoyalChessApp(
         RoyalVipPassSheet(
             isVipActive = preferences.isVipActive,
             activeVipProductId = preferences.vipProductId,
+            displayName = preferences.displayName,
+            email = preferences.authEmail,
+            userUid = currentCloudUid.ifBlank { viewModel.resolveVipAccountUid() },
+            isRefreshingVip = isRefreshingVipStatus,
+            vipRefreshMessage = vipRefreshMessage,
             billingState = billingState,
-            onSubscribe = { productId ->
-                viewModel.launchVipSubscription(context.findActivity(), productId)
-            },
-            onRestorePurchases = viewModel::restoreVipPurchases,
+            onRefreshVipStatus = viewModel::refreshVipStatusFromCloud,
             onToggleDebugVipPreview = viewModel::setDebugVipPreview,
             onDismiss = { showVipPassSheet = false }
         )
@@ -442,6 +458,9 @@ private fun RoyalChessNavHost(
     isPrefsLoaded: Boolean,
     authError: String?,
     isAuthBusy: Boolean,
+    isSendingPasswordReset: Boolean,
+    passwordResetFeedback: String?,
+    passwordResetIsError: Boolean,
     isAvatarUploading: Boolean,
     avatarFeedback: String?,
     isDeletingAccount: Boolean,
@@ -494,6 +513,9 @@ private fun RoyalChessNavHost(
                 externalError = authError,
                 isBusy = isAuthBusy,
                 isCloudSyncConfigured = isCloudSyncConfigured,
+                isSendingPasswordReset = isSendingPasswordReset,
+                passwordResetFeedback = passwordResetFeedback,
+                passwordResetIsError = passwordResetIsError,
                 onClearError = viewModel::clearAuthError,
                 onSignIn = { email, password ->
                     viewModel.signIn(email, password, onSuccess = onNavigateToHome)
@@ -501,6 +523,8 @@ private fun RoyalChessNavHost(
                 onCreateAccount = { name, email, password ->
                     viewModel.createAccount(name, email, password, onSuccess = onNavigateToHome)
                 },
+                onSendPasswordReset = viewModel::sendPasswordResetEmail,
+                onClearPasswordResetFeedback = viewModel::clearPasswordResetFeedback,
                 onContinueAsGuest = {
                     viewModel.continueAsGuest(onSuccess = onNavigateToHome)
                 }

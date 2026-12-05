@@ -229,7 +229,7 @@ fun RoyalWideActionCard(
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                        modifier = Modifier.weight(1f)
                     )
                     if (!badgeText.isNullOrBlank()) {
                         StatusPill(text = badgeText, tone = badgeTone)

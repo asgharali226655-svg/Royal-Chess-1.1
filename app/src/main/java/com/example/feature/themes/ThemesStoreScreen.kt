@@ -360,23 +360,37 @@ fun ThemesStoreScreen(
                                 color = RoyalInk
                             )
                             Text(
-                                text = "Coins are credited to your Firebase balance once the video finishes.",
+                                text = unityAdsState.rewardedStatusMessage
+                                    ?: "Coins are credited to your Firebase balance once the video finishes.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = RoyalInk.copy(alpha = 0.78f)
                             )
                         }
                         Button(
                             onClick = {
-                                UnityAdsManager.showRewardedCoinsAd(
-                                    activity = hostActivity,
-                                    onRewardEarned = { amount ->
-                                        onWatchRewardedAdCoins(amount)
-                                        storeBannerMessage = "+$amount Royal Coins credited to your balance!"
-                                    },
-                                    onStatusMessage = { msg ->
-                                        storeBannerMessage = msg
-                                    }
-                                )
+                                if (unityAdsState.canRetryRewarded) {
+                                    UnityAdsManager.retryRewardedCoinsAd(
+                                        activity = hostActivity,
+                                        onRewardEarned = { amount ->
+                                            onWatchRewardedAdCoins(amount)
+                                            storeBannerMessage = "+$amount Royal Coins credited to your balance!"
+                                        },
+                                        onStatusMessage = { msg ->
+                                            storeBannerMessage = msg
+                                        }
+                                    )
+                                } else {
+                                    UnityAdsManager.showRewardedCoinsAd(
+                                        activity = hostActivity,
+                                        onRewardEarned = { amount ->
+                                            onWatchRewardedAdCoins(amount)
+                                            storeBannerMessage = "+$amount Royal Coins credited to your balance!"
+                                        },
+                                        onStatusMessage = { msg ->
+                                            storeBannerMessage = msg
+                                        }
+                                    )
+                                }
                             },
                             enabled = !unityAdsState.isShowingAd && !unityAdsState.isLoadingRewarded,
                             shape = RoundedCornerShape(12.dp),
@@ -389,7 +403,11 @@ fun ThemesStoreScreen(
                                 .testTag("themes_store_watch_ad_button")
                         ) {
                             Text(
-                                text = if (unityAdsState.isShowingAd || unityAdsState.isLoadingRewarded) "Loading..." else "+25 Coins",
+                                text = when {
+                                    unityAdsState.isShowingAd || unityAdsState.isLoadingRewarded -> "Loading..."
+                                    unityAdsState.canRetryRewarded -> "Retry"
+                                    else -> "+25 Coins"
+                                },
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                             )
                         }

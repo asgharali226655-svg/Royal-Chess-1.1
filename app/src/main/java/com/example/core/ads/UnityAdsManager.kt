@@ -31,32 +31,36 @@ data class UnityAdsUiState(
     val isInterstitialReady: Boolean = false,
     val isRewardedReady: Boolean = false,
     val isLoadingRewarded: Boolean = false,
-    val isShowingAd: Boolean = false
+    val isShowingAd: Boolean = false,
+    val rewardedStatusMessage: String? = null,
+    val canRetryRewarded: Boolean = false
 )
 
 /**
  * Native Android Unity Ads SDK manager for Royal Chess v1.1.
  *
  * - Android Game ID: "600484667"
- * - Post-match Interstitial placement: "Interstitial_Android" (loaded lazily on demand and
+ * - Banner placement: "BP_Banner_Android" (with AdMob fallback in BannerAdView, hidden for VIP)
+ * - Post-match Interstitial placement: "BP_Interstitial_Android" (loaded lazily on demand and
  *   shown smoothly after Checkmate/Draw before returning to Home/Lobby; gracefully falls back
- *   to AdMob if Unity placement is unconfigured, and skipped if Royal VIP Pass is active).
- * - Rewarded Video placement: "Rewarded_Android" ("Watch Ad for +25 Royal Coins" in Shop & Profile,
+ *   to AdMob if Unity placement is unavailable, and skipped if Royal VIP Pass is active).
+ * - Rewarded Video placement: "BP_Rewarded_Android" ("Watch Ad for +25 Royal Coins" in Shop & Profile,
  *   crediting +25 Royal Coins ONLY when `UnityAdsShowCompletionState.COMPLETED` is received).
  */
 object UnityAdsManager {
     private const val TAG = "RoyalChessUnityAds"
 
     const val UNITY_ANDROID_GAME_ID = "600484667"
-    const val PLACEMENT_INTERSTITIAL = "Interstitial_Android"
-    const val PLACEMENT_REWARDED = "Rewarded_Android"
+    const val PLACEMENT_INTERSTITIAL = "BP_Interstitial_Android"
+    const val PLACEMENT_REWARDED = "BP_Rewarded_Android"
+    const val PLACEMENT_BANNER = "BP_Banner_Android"
     const val REWARDED_COINS_AMOUNT = 25
     private const val TEST_MODE = false
     private const val INTERSTITIAL_LOAD_TIMEOUT_MS = 1_600L
     private const val INIT_WAIT_TIMEOUT_MS = 8_000L
     private const val REWARDED_LOAD_TIMEOUT_MS = 10_000L
     private const val PREFS_NAME = "royal_chess_unity_ads_cache"
-    private const val UNCONFIGURED_PLACEMENT_TTL_MS = 6L * 60L * 60L * 1000L
+    private const val UNCONFIGURED_PLACEMENT_TTL_MS = 5L * 60L * 1000L
 
     private data class PendingRewardedRequest(
         val activityRef: WeakReference<Activity>,
@@ -67,6 +71,7 @@ object UnityAdsManager {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val initStarted = AtomicBoolean(false)
     private val isInitializing = AtomicBoolean(false)
+    private val preloadRewardedInFlight = AtomicBoolean(false)
     private val networkObserverRegistered = AtomicBoolean(false)
     private val unconfiguredPlacements = Collections.synchronizedSet(mutableSetOf<String>())
 
@@ -81,6 +86,7 @@ object UnityAdsManager {
     @Volatile
     private var pendingRewardedRequest: PendingRewardedRequest? = null
     private var pendingInitTimeoutRunnable: Runnable? = null
+    private var preloadRewardedTimeoutRunnable: Runnable? = null
 
     private val _state = MutableStateFlow(UnityAdsUiState())
     val state: StateFlow<UnityAdsUiState> = _state.asStateFlow()
@@ -144,15 +150,20 @@ object UnityAdsManager {
                             pendingInitTimeoutRunnable = null
                             val pending = pendingRewardedRequest
                             pendingRewardedRequest = null
-                            _state.update { it.copy(isLoadingRewarded = false) }
-                            pending?.onStatusMessage?.invoke(
-                                "Unable to connect to Unity Ads right now. Check your internet connection and try again."
-                            )
+                            val msg = "Unable to connect to Unity Ads right now. Check your internet connection and tap Retry."
+                            _state.update {
+                                it.copy(
+                                    isLoadingRewarded = false,
+                                    rewardedStatusMessage = if (pending != null) msg else it.rewardedStatusMessage,
+                                    canRetryRewarded = if (pending != null) true else it.canRetryRewarded
+                                )
+                            }
+                            pending?.onStatusMessage?.invoke(msg)
                         }
                     }
                 }
             )
-            DeviceLog.setLogLevel(0)
+            runCatching { DeviceLog.setLogLevel(0) }
         }.onFailure { error ->
             isInitializing.set(false)
             initStarted.set(false)
@@ -162,10 +173,15 @@ object UnityAdsManager {
                 pendingInitTimeoutRunnable = null
                 val pending = pendingRewardedRequest
                 pendingRewardedRequest = null
-                _state.update { it.copy(isLoadingRewarded = false) }
-                pending?.onStatusMessage?.invoke(
-                    "Unable to initialize Unity Ads right now. Please try again shortly."
-                )
+                val msg = "Unable to initialize Unity Ads right now. Tap Retry to try again."
+                _state.update {
+                    it.copy(
+                        isLoadingRewarded = false,
+                        rewardedStatusMessage = if (pending != null) msg else it.rewardedStatusMessage,
+                        canRetryRewarded = if (pending != null) true else it.canRetryRewarded
+                    )
+                }
+                pending?.onStatusMessage?.invoke(msg)
             }
         }
     }
@@ -184,6 +200,7 @@ object UnityAdsManager {
                 override fun onAvailable(network: Network) {
                     val ctx = appContextRef ?: return
                     mainHandler.post {
+                        unconfiguredPlacements.clear()
                         if (!UnityAds.isInitialized) {
                             initStarted.set(false)
                             initialize(ctx)
@@ -246,6 +263,17 @@ object UnityAdsManager {
         }
     }
 
+    private fun clearPlacementUnconfigured(context: Context?, placementId: String) {
+        unconfiguredPlacements.remove(placementId)
+        val ctx = context ?: appContextRef ?: return
+        runCatching {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(cacheKeyFor(placementId))
+                .apply()
+        }
+    }
+
     fun preloadInterstitial() {
         if (!UnityAds.isInitialized || isVipAdFree || !isNetworkConnected(null)) return
         if (isPlacementKnownUnconfigured(null, PLACEMENT_INTERSTITIAL)) return
@@ -279,17 +307,40 @@ object UnityAdsManager {
 
     fun preloadRewarded() {
         if (!UnityAds.isInitialized || !isNetworkConnected(null)) return
-        if (isPlacementKnownUnconfigured(null, PLACEMENT_REWARDED)) return
+        if (isRewardedLoaded || isPlacementKnownUnconfigured(null, PLACEMENT_REWARDED)) return
+        if (!preloadRewardedInFlight.compareAndSet(false, true)) return
+
         _state.update { it.copy(isLoadingRewarded = true) }
+        val settled = AtomicBoolean(false)
+        preloadRewardedTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        val timeoutRunnable = Runnable {
+            if (settled.compareAndSet(false, true)) {
+                preloadRewardedInFlight.set(false)
+                _state.update { it.copy(isLoadingRewarded = false) }
+            }
+        }
+        preloadRewardedTimeoutRunnable = timeoutRunnable
+        mainHandler.postDelayed(timeoutRunnable, REWARDED_LOAD_TIMEOUT_MS)
+
         runCatching {
             UnityAds.load(
                 PLACEMENT_REWARDED,
                 UnityAdsLoadOptions(),
                 object : IUnityAdsLoadListener {
                     override fun onUnityAdsAdLoaded(placementId: String?) {
+                        mainHandler.removeCallbacks(timeoutRunnable)
+                        settled.set(true)
+                        preloadRewardedInFlight.set(false)
                         isRewardedLoaded = true
                         unconfiguredPlacements.remove(PLACEMENT_REWARDED)
-                        _state.update { it.copy(isRewardedReady = true, isLoadingRewarded = false) }
+                        _state.update {
+                            it.copy(
+                                isRewardedReady = true,
+                                isLoadingRewarded = false,
+                                canRetryRewarded = false,
+                                rewardedStatusMessage = null
+                            )
+                        }
                     }
 
                     override fun onUnityAdsFailedToLoad(
@@ -297,6 +348,9 @@ object UnityAdsManager {
                         error: UnityAds.UnityAdsLoadError?,
                         message: String?
                     ) {
+                        mainHandler.removeCallbacks(timeoutRunnable)
+                        settled.set(true)
+                        preloadRewardedInFlight.set(false)
                         isRewardedLoaded = false
                         _state.update { it.copy(isRewardedReady = false, isLoadingRewarded = false) }
                         if (isMissingPlacementError(error, message) && isNetworkConnected(null)) {
@@ -307,12 +361,15 @@ object UnityAdsManager {
                 }
             )
         }.onFailure {
+            mainHandler.removeCallbacks(timeoutRunnable)
+            settled.set(true)
+            preloadRewardedInFlight.set(false)
             _state.update { it.copy(isLoadingRewarded = false) }
         }
     }
 
     /**
-     * Smoothly displays the Unity Interstitial Ad ("Interstitial_Android") after a match ends
+     * Smoothly displays the Unity Interstitial Ad ("BP_Interstitial_Android") after a match ends
      * (Checkmate/Draw) before returning to the home/lobby screen.
      * Falls back seamlessly to AdMob interstitial if Unity placement is unconfigured or unavailable.
      * Always invokes [onComplete] on the main thread so navigation is never blocked.
@@ -460,7 +517,30 @@ object UnityAdsManager {
     }
 
     /**
-     * Displays the Unity Rewarded Ad ("Rewarded_Android") and invokes [onRewardEarned]
+     * Explicit retry entry point that clears any stale loading/unconfigured cache and
+     * re-attempts Unity Ads initialization + rewarded ad loading cleanly.
+     */
+    fun retryRewardedCoinsAd(
+        activity: Activity?,
+        onRewardEarned: (coins: Int) -> Unit,
+        onStatusMessage: (String) -> Unit
+    ) {
+        if (!_state.value.isShowingAd) {
+            preloadRewardedInFlight.set(false)
+            _state.update {
+                it.copy(
+                    isLoadingRewarded = false,
+                    canRetryRewarded = false,
+                    rewardedStatusMessage = null
+                )
+            }
+        }
+        clearPlacementUnconfigured(activity, PLACEMENT_REWARDED)
+        showRewardedCoinsAd(activity, onRewardEarned, onStatusMessage)
+    }
+
+    /**
+     * Displays the Unity Rewarded Ad ("BP_Rewarded_Android") and invokes [onRewardEarned]
      * ONLY when the user watches the ad to completion (`UnityAdsShowCompletionState.COMPLETED`).
      */
     fun showRewardedCoinsAd(
@@ -469,23 +549,32 @@ object UnityAdsManager {
         onStatusMessage: (String) -> Unit
     ) {
         if (activity == null || activity.isFinishing || activity.isDestroyed) {
-            onStatusMessage("Unable to open ad right now. Please try again.")
+            val msg = "Unable to open ad right now. Tap Retry to try again."
+            _state.update { it.copy(rewardedStatusMessage = msg, canRetryRewarded = true) }
+            onStatusMessage(msg)
             return
         }
 
         if (!isNetworkConnected(activity)) {
-            onStatusMessage("No internet connection. Connect to Wi-Fi or mobile data to watch a rewarded ad.")
+            val msg = "No internet connection. Connect to Wi-Fi or mobile data and tap Retry."
+            _state.update { it.copy(rewardedStatusMessage = msg, canRetryRewarded = true) }
+            onStatusMessage(msg)
             return
         }
 
-        if (_state.value.isShowingAd || _state.value.isLoadingRewarded) {
+        if (_state.value.isShowingAd) {
             return
         }
 
-        if (isPlacementKnownUnconfigured(activity, PLACEMENT_REWARDED)) {
-            onStatusMessage(
-                "Rewarded video placement ($PLACEMENT_REWARDED) is not active for Unity Game ID $UNITY_ANDROID_GAME_ID yet. Earn Royal Coins via Daily Puzzles (+25) and Learn Chess (+50)!"
-            )
+        // Clear any stale 6-hour placement lock when the player explicitly taps Watch Ad / Retry
+        clearPlacementUnconfigured(activity, PLACEMENT_REWARDED)
+
+        if (_state.value.isLoadingRewarded && preloadRewardedInFlight.get()) {
+            // Cancel background preload wait so active user tap resolves cleanly
+            preloadRewardedTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            preloadRewardedInFlight.set(false)
+            _state.update { it.copy(isLoadingRewarded = false) }
+        } else if (_state.value.isLoadingRewarded) {
             return
         }
 
@@ -495,8 +584,15 @@ object UnityAdsManager {
                 onRewardEarned = onRewardEarned,
                 onStatusMessage = onStatusMessage
             )
-            _state.update { it.copy(isLoadingRewarded = true) }
-            onStatusMessage("Connecting to Unity Ads...")
+            val connectingMsg = "Connecting to Unity Ads..."
+            _state.update {
+                it.copy(
+                    isLoadingRewarded = true,
+                    canRetryRewarded = false,
+                    rewardedStatusMessage = connectingMsg
+                )
+            }
+            onStatusMessage(connectingMsg)
 
             pendingInitTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
             val timeoutRunnable = Runnable {
@@ -505,10 +601,15 @@ object UnityAdsManager {
                     pendingRewardedRequest = null
                     isInitializing.set(false)
                     initStarted.set(false)
-                    _state.update { it.copy(isLoadingRewarded = false) }
-                    timedOutReq.onStatusMessage(
-                        "Unity Ads connection timed out. Check your internet connection and try again."
-                    )
+                    val msg = "Unity Ads is unavailable right now. Check your connection and tap Retry."
+                    _state.update {
+                        it.copy(
+                            isLoadingRewarded = false,
+                            canRetryRewarded = true,
+                            rewardedStatusMessage = msg
+                        )
+                    }
+                    timedOutReq.onStatusMessage(msg)
                 }
             }
             pendingInitTimeoutRunnable = timeoutRunnable
@@ -530,33 +631,52 @@ object UnityAdsManager {
         onStatusMessage: (String) -> Unit
     ) {
         if (activity.isFinishing || activity.isDestroyed) {
-            _state.update { it.copy(isLoadingRewarded = false) }
-            onStatusMessage("Unable to open ad right now. Please try again.")
+            val msg = "Unable to open ad right now. Tap Retry to try again."
+            _state.update {
+                it.copy(
+                    isLoadingRewarded = false,
+                    canRetryRewarded = true,
+                    rewardedStatusMessage = msg
+                )
+            }
+            onStatusMessage(msg)
             return
         }
 
         if (isRewardedLoaded) {
-            _state.update { it.copy(isLoadingRewarded = false) }
+            _state.update {
+                it.copy(
+                    isLoadingRewarded = false,
+                    canRetryRewarded = false,
+                    rewardedStatusMessage = null
+                )
+            }
             presentLoadedRewardedAd(activity, onRewardEarned, onStatusMessage)
             return
         }
 
-        if (isPlacementKnownUnconfigured(activity, PLACEMENT_REWARDED)) {
-            _state.update { it.copy(isLoadingRewarded = false) }
-            onStatusMessage(
-                "Rewarded video placement ($PLACEMENT_REWARDED) is not active for Unity Game ID $UNITY_ANDROID_GAME_ID yet. Earn Royal Coins via Daily Puzzles (+25) and Learn Chess (+50)!"
+        val loadingMsg = "Loading rewarded video..."
+        _state.update {
+            it.copy(
+                isLoadingRewarded = true,
+                canRetryRewarded = false,
+                rewardedStatusMessage = loadingMsg
             )
-            return
         }
-
-        _state.update { it.copy(isLoadingRewarded = true) }
-        onStatusMessage("Loading rewarded ad...")
+        onStatusMessage(loadingMsg)
 
         val loadSettled = AtomicBoolean(false)
         val loadTimeoutRunnable = Runnable {
             if (loadSettled.compareAndSet(false, true)) {
-                _state.update { it.copy(isLoadingRewarded = false) }
-                onStatusMessage("Rewarded ad timed out while loading. Please try again.")
+                val msg = "No rewarded video filled right now. Tap Retry to check again."
+                _state.update {
+                    it.copy(
+                        isLoadingRewarded = false,
+                        canRetryRewarded = true,
+                        rewardedStatusMessage = msg
+                    )
+                }
+                onStatusMessage(msg)
             }
         }
         mainHandler.postDelayed(loadTimeoutRunnable, REWARDED_LOAD_TIMEOUT_MS)
@@ -569,7 +689,14 @@ object UnityAdsManager {
                     override fun onUnityAdsAdLoaded(placementId: String?) {
                         mainHandler.removeCallbacks(loadTimeoutRunnable)
                         isRewardedLoaded = true
-                        _state.update { it.copy(isRewardedReady = true, isLoadingRewarded = false) }
+                        _state.update {
+                            it.copy(
+                                isRewardedReady = true,
+                                isLoadingRewarded = false,
+                                canRetryRewarded = false,
+                                rewardedStatusMessage = null
+                            )
+                        }
                         if (loadSettled.compareAndSet(false, true)) {
                             presentLoadedRewardedAd(activity, onRewardEarned, onStatusMessage)
                         }
@@ -582,34 +709,40 @@ object UnityAdsManager {
                     ) {
                         mainHandler.removeCallbacks(loadTimeoutRunnable)
                         isRewardedLoaded = false
-                        _state.update { it.copy(isRewardedReady = false, isLoadingRewarded = false) }
                         val missingPlacement = isMissingPlacementError(error, message)
-                        if (missingPlacement && isNetworkConnected(activity)) {
-                            markPlacementUnconfigured(activity, PLACEMENT_REWARDED)
+                        val friendlyMsg = if (missingPlacement) {
+                            "Rewarded ad placement ($PLACEMENT_REWARDED) has no fill or is still syncing for Game ID $UNITY_ANDROID_GAME_ID. Tap Retry in a moment, or earn coins in Daily Puzzles (+25) & Learn Chess (+50)."
+                        } else {
+                            "No rewarded video available right now (no ad fill). Tap Retry in a moment."
+                        }
+                        _state.update {
+                            it.copy(
+                                isRewardedReady = false,
+                                isLoadingRewarded = false,
+                                canRetryRewarded = true,
+                                rewardedStatusMessage = friendlyMsg
+                            )
                         }
                         Log.i(TAG, "Rewarded ad unavailable ($error): $message")
                         if (loadSettled.compareAndSet(false, true)) {
-                            mainHandler.post {
-                                onStatusMessage(
-                                    if (missingPlacement) {
-                                        "Rewarded video placement ($PLACEMENT_REWARDED) is not active for Unity Game ID $UNITY_ANDROID_GAME_ID yet. Earn Royal Coins via Daily Puzzles (+25) and Learn Chess (+50)!"
-                                    } else {
-                                        "No rewarded video available right now. Please try again shortly."
-                                    }
-                                )
-                            }
+                            mainHandler.post { onStatusMessage(friendlyMsg) }
                         }
                     }
                 }
             )
         }.onFailure { error ->
             mainHandler.removeCallbacks(loadTimeoutRunnable)
-            _state.update { it.copy(isLoadingRewarded = false) }
+            val msg = "Could not load rewarded ad right now. Check your internet connection and tap Retry."
+            _state.update {
+                it.copy(
+                    isLoadingRewarded = false,
+                    canRetryRewarded = true,
+                    rewardedStatusMessage = msg
+                )
+            }
             Log.i(TAG, "Rewarded ad load unavailable: ${error.message}")
             if (loadSettled.compareAndSet(false, true)) {
-                mainHandler.post {
-                    onStatusMessage("Could not load rewarded ad. Please check your connection.")
-                }
+                mainHandler.post { onStatusMessage(msg) }
             }
         }
     }
@@ -620,12 +753,21 @@ object UnityAdsManager {
         onStatusMessage: (String) -> Unit
     ) {
         if (activity.isFinishing || activity.isDestroyed) {
-            onStatusMessage("Unable to display rewarded ad right now.")
+            val msg = "Unable to display rewarded ad right now. Tap Retry."
+            _state.update { it.copy(canRetryRewarded = true, rewardedStatusMessage = msg) }
+            onStatusMessage(msg)
             return
         }
 
         isRewardedLoaded = false
-        _state.update { it.copy(isRewardedReady = false, isShowingAd = true) }
+        _state.update {
+            it.copy(
+                isRewardedReady = false,
+                isShowingAd = true,
+                canRetryRewarded = false,
+                rewardedStatusMessage = null
+            )
+        }
 
         mainHandler.post {
             runCatching {
@@ -640,10 +782,15 @@ object UnityAdsManager {
                             message: String?
                         ) {
                             Log.w(TAG, "Rewarded show failure ($error): $message")
-                            _state.update { it.copy(isShowingAd = false) }
-                            mainHandler.post {
-                                onStatusMessage("Ad could not be shown. No coins were credited.")
+                            val msg = "Ad could not be shown. Tap Retry to try again."
+                            _state.update {
+                                it.copy(
+                                    isShowingAd = false,
+                                    canRetryRewarded = true,
+                                    rewardedStatusMessage = msg
+                                )
                             }
+                            mainHandler.post { onStatusMessage(msg) }
                         }
 
                         override fun onUnityAdsShowStart(placementId: String?) = Unit
@@ -654,25 +801,40 @@ object UnityAdsManager {
                             placementId: String?,
                             state: UnityAds.UnityAdsShowCompletionState?
                         ) {
-                            _state.update { it.copy(isShowingAd = false) }
+                            val completed = state == UnityAds.UnityAdsShowCompletionState.COMPLETED
+                            val msg = if (completed) {
+                                "+$REWARDED_COINS_AMOUNT Royal Coins credited to your balance!"
+                            } else {
+                                "Watch the full ad to earn +$REWARDED_COINS_AMOUNT Royal Coins."
+                            }
+                            _state.update {
+                                it.copy(
+                                    isShowingAd = false,
+                                    canRetryRewarded = !completed,
+                                    rewardedStatusMessage = msg
+                                )
+                            }
                             preloadRewarded()
                             mainHandler.post {
-                                if (state == UnityAds.UnityAdsShowCompletionState.COMPLETED) {
+                                if (completed) {
                                     onRewardEarned(REWARDED_COINS_AMOUNT)
-                                    onStatusMessage("+$REWARDED_COINS_AMOUNT Royal Coins credited to your balance!")
-                                } else {
-                                    onStatusMessage("Watch the full ad to earn +$REWARDED_COINS_AMOUNT Royal Coins.")
                                 }
+                                onStatusMessage(msg)
                             }
                         }
                     }
                 )
             }.onFailure { error ->
                 Log.w(TAG, "UnityAds.show rewarded threw: ${error.message}")
-                _state.update { it.copy(isShowingAd = false) }
-                mainHandler.post {
-                    onStatusMessage("Unable to display rewarded ad right now.")
+                val msg = "Unable to display rewarded ad right now. Tap Retry."
+                _state.update {
+                    it.copy(
+                        isShowingAd = false,
+                        canRetryRewarded = true,
+                        rewardedStatusMessage = msg
+                    )
                 }
+                mainHandler.post { onStatusMessage(msg) }
             }
         }
     }

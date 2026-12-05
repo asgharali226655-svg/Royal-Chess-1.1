@@ -20,7 +20,10 @@ import kotlinx.coroutines.flow.flowOf
  */
 interface CloudSyncRepository {
     val isCloudFirestoreAvailable: Boolean
-    suspend fun pushUserProfileAndStanding(preferences: UserPreferences)
+    suspend fun pushUserProfileAndStanding(
+        preferences: UserPreferences,
+        syncVipStatusToCloud: Boolean = false
+    )
     suspend fun fetchUserProfile(): CloudUserProfile?
     suspend fun recordMatchResult(
         preferences: UserPreferences,
@@ -60,7 +63,10 @@ class FirestoreCloudSyncRepository(
         }
     }
 
-    override suspend fun pushUserProfileAndStanding(preferences: UserPreferences) {
+    override suspend fun pushUserProfileAndStanding(
+        preferences: UserPreferences,
+        syncVipStatusToCloud: Boolean
+    ) {
         val db = firestoreOrNull() ?: return
         val uid = authRepository.currentCloudUid() ?: return
         if (!preferences.isLoggedIn) return
@@ -85,7 +91,8 @@ class FirestoreCloudSyncRepository(
             puzzleStreak = preferences.puzzleStreak,
             rankTitle = preferences.rankTitle,
             royalCoins = preferences.royalCoins,
-            isVip = preferences.isVipActive
+            isVip = preferences.isVipActive,
+            vipProductId = preferences.vipProductId
         )
 
         val leaderboardDoc = buildMap<String, Any> {
@@ -105,14 +112,18 @@ class FirestoreCloudSyncRepository(
             put("gamesLost", preferences.gamesLost)
             put("rankTitle", preferences.rankTitle)
             put("division", preferences.defaultTimeControl.category)
-            put("isVip", preferences.isVipActive)
+            if (preferences.isVipActive) {
+                put("isVip", true)
+            } else if (syncVipStatusToCloud) {
+                put("isVip", false)
+            }
             put("updatedAt", FieldValue.serverTimestamp())
         }
 
         runCatching {
             db.collection(COLLECTION_USERS)
                 .document(uid)
-                .set(profile.toFirestoreMap(), SetOptions.merge())
+                .set(profile.toFirestoreMap(includeInactiveVip = syncVipStatusToCloud), SetOptions.merge())
                 .awaitResult()
 
             db.collection(COLLECTION_LEADERBOARD)
@@ -128,22 +139,82 @@ class FirestoreCloudSyncRepository(
         val db = firestoreOrNull() ?: return null
         val uid = authRepository.currentCloudUid() ?: return null
         return runCatching {
-            val snap = db.collection(COLLECTION_USERS).document(uid).get().awaitResult()
-            if (!snap.exists()) return@runCatching null
-            val parsed = snap.toObject(CloudUserProfile::class.java) ?: return@runCatching null
+            val userSnap = db.collection(COLLECTION_USERS).document(uid).get().awaitResult()
+            val leaderboardSnap = runCatching {
+                db.collection(COLLECTION_LEADERBOARD).document(uid).get().awaitResult()
+            }.getOrNull()
+
+            if (!userSnap.exists() && leaderboardSnap?.exists() != true) {
+                return@runCatching null
+            }
+
+            val primarySnap = if (userSnap.exists()) userSnap else leaderboardSnap!!
+
             val normalizedAvatar = ProfileAvatarRepository.normalizeAvatarForCloud(
-                snap.getString("avatarUrl"),
-                snap.getString("photoUrl"),
-                snap.getString("avatarBase64"),
-                parsed.avatarUrl,
-                parsed.photoUrl,
-                parsed.avatarBase64
+                userSnap.readStringField("avatarUrl"),
+                userSnap.readStringField("photoUrl"),
+                userSnap.readStringField("avatarBase64"),
+                leaderboardSnap?.readStringField("avatarUrl"),
+                leaderboardSnap?.readStringField("photoUrl"),
+                leaderboardSnap?.readStringField("avatarBase64")
             )
             val rawBase64 = ProfileAvatarRepository.extractRawBase64(normalizedAvatar)
-            parsed.copy(
+
+            val vipPlan = userSnap.readStringField("vipPlan")
+                ?: leaderboardSnap?.readStringField("vipPlan")
+                ?: ""
+            val vipStatus = userSnap.readStringField("vipStatus")
+                ?: leaderboardSnap?.readStringField("vipStatus")
+                ?: ""
+            val membership = userSnap.readStringField("membership")
+                ?: leaderboardSnap?.readStringField("membership")
+                ?: ""
+            val vipProductId = userSnap.readStringField("vipProductId")
+                ?: leaderboardSnap?.readStringField("vipProductId")
+                ?: ""
+
+            val resolvedVip = CloudUserProfile.resolveVipFromFields(
+                isVipFlag = userSnap.readBooleanField("isVip") ?: leaderboardSnap?.readBooleanField("isVip"),
+                vipFlag = userSnap.readBooleanField("vip") ?: leaderboardSnap?.readBooleanField("vip"),
+                vipStatus = vipStatus,
+                membership = membership,
+                vipPlan = vipPlan,
+                vipProductId = vipProductId
+            )
+
+            val resolvedProductId = CloudUserProfile.resolveVipProductId(
+                isVip = resolvedVip,
+                vipPlan = vipPlan,
+                vipProductId = vipProductId,
+                membership = membership
+            )
+
+            CloudUserProfile(
+                uid = uid,
+                displayName = userSnap.readStringField("displayName")
+                    ?: leaderboardSnap?.readStringField("displayName")
+                    ?: "",
+                email = userSnap.readStringField("email") ?: "",
+                regionCode = userSnap.readStringField("regionCode")
+                    ?: leaderboardSnap?.readStringField("regionCode")
+                    ?: "INTL",
                 avatarBase64 = rawBase64,
                 photoUrl = normalizedAvatar,
-                avatarUrl = normalizedAvatar
+                avatarUrl = normalizedAvatar,
+                gamesPlayed = primarySnap.readIntField("gamesPlayed", 0),
+                gamesWon = primarySnap.readIntField("gamesWon", 0),
+                gamesDrawn = primarySnap.readIntField("gamesDrawn", 0),
+                gamesLost = primarySnap.readIntField("gamesLost", 0),
+                elo = primarySnap.readIntField("elo", 1200),
+                puzzlesSolvedCount = userSnap.readIntField("puzzlesSolvedCount", 0),
+                puzzleStreak = userSnap.readIntField("puzzleStreak", 0),
+                rankTitle = primarySnap.readStringField("rankTitle") ?: "Unranked",
+                royalCoins = userSnap.readIntField("royalCoins", UserPreferences.DEFAULT_WELCOME_COINS),
+                isVip = resolvedVip,
+                vipPlan = vipPlan,
+                vipStatus = vipStatus,
+                membership = membership,
+                vipProductId = resolvedProductId
             )
         }.onFailure { error ->
             Log.w(TAG, "Failed to fetch cloud profile: ${error.message}")
@@ -284,27 +355,69 @@ class FirestoreCloudSyncRepository(
     }
 
     private fun DocumentSnapshot.toLeaderboardEntry(currentUid: String?): LeaderboardEntry? {
-        val name = getString("displayName")?.takeIf { it.isNotBlank() } ?: return null
+        val name = readStringField("displayName")?.takeIf { it.isNotBlank() } ?: return null
         val resolvedAvatar = ProfileAvatarRepository.normalizeAvatarForCloud(
-            getString("avatarUrl"),
-            getString("photoUrl"),
-            getString("avatarBase64")
+            readStringField("avatarUrl"),
+            readStringField("photoUrl"),
+            readStringField("avatarBase64")
+        )
+        val resolvedVip = CloudUserProfile.resolveVipFromFields(
+            isVipFlag = readBooleanField("isVip"),
+            vipFlag = readBooleanField("vip"),
+            vipStatus = readStringField("vipStatus"),
+            membership = readStringField("membership"),
+            vipPlan = readStringField("vipPlan"),
+            vipProductId = readStringField("vipProductId")
         )
         return LeaderboardEntry(
             uid = id,
             displayName = name,
-            regionCode = getString("regionCode") ?: "INTL",
+            regionCode = readStringField("regionCode") ?: "INTL",
             avatarUrl = resolvedAvatar,
-            elo = (getLong("elo") ?: 1200L).toInt(),
-            gamesPlayed = (getLong("gamesPlayed") ?: 0L).toInt(),
-            gamesWon = (getLong("gamesWon") ?: 0L).toInt(),
-            gamesDrawn = (getLong("gamesDrawn") ?: 0L).toInt(),
-            gamesLost = (getLong("gamesLost") ?: 0L).toInt(),
-            rankTitle = getString("rankTitle") ?: "Club Contender",
-            division = getString("division") ?: "Rapid",
+            elo = readIntField("elo", 1200),
+            gamesPlayed = readIntField("gamesPlayed", 0),
+            gamesWon = readIntField("gamesWon", 0),
+            gamesDrawn = readIntField("gamesDrawn", 0),
+            gamesLost = readIntField("gamesLost", 0),
+            rankTitle = readStringField("rankTitle") ?: "Club Contender",
+            division = readStringField("division") ?: "Rapid",
             isCurrentUser = currentUid != null && id == currentUid,
-            isVip = getBoolean("isVip") ?: false
+            isVip = resolvedVip
         )
+    }
+
+    private fun DocumentSnapshot.readStringField(field: String): String? {
+        if (!exists()) return null
+        val raw = runCatching { get(field) }.getOrNull() ?: return null
+        return when (raw) {
+            is String -> raw.takeIf { it.isNotBlank() }
+            else -> null
+        }
+    }
+
+    private fun DocumentSnapshot.readBooleanField(field: String): Boolean? {
+        if (!exists()) return null
+        val raw = runCatching { get(field) }.getOrNull() ?: return null
+        return when (raw) {
+            is Boolean -> raw
+            is Number -> raw.toInt() != 0
+            is String -> when (raw.trim().lowercase()) {
+                "true", "1", "yes", "active" -> true
+                "false", "0", "no" -> false
+                else -> null
+            }
+            else -> null
+        }
+    }
+
+    private fun DocumentSnapshot.readIntField(field: String, defaultValue: Int): Int {
+        if (!exists()) return defaultValue
+        val raw = runCatching { get(field) }.getOrNull() ?: return defaultValue
+        return when (raw) {
+            is Number -> raw.toInt()
+            is String -> raw.trim().toIntOrNull() ?: defaultValue
+            else -> defaultValue
+        }
     }
 
     private fun localLeaderboardEntry(prefs: UserPreferences, division: String): LeaderboardEntry {

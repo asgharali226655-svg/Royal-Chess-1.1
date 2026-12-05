@@ -66,13 +66,15 @@ fun RoyalPlayerAvatar(
 
     val context = LocalContext.current
     val fallbackPainter = painterResource(id = R.drawable.img_royal_knight)
-    val decodedBytes = remember(avatarUrl) {
-        ProfileAvatarRepository.decodeBase64Bytes(avatarUrl)
+    val trimmedAvatar = remember(avatarUrl) { avatarUrl.trim() }
+    val decodedBytes = remember(trimmedAvatar) {
+        ProfileAvatarRepository.decodeBase64Bytes(trimmedAvatar)
     }
-    val imageModel: Any? = remember(avatarUrl, decodedBytes) {
+    val imageModel: Any? = remember(trimmedAvatar, decodedBytes) {
         when {
             decodedBytes != null -> decodedBytes
-            avatarUrl.startsWith("http://") || avatarUrl.startsWith("https://") -> avatarUrl
+            trimmedAvatar.startsWith("http://", ignoreCase = true) ||
+                trimmedAvatar.startsWith("https://", ignoreCase = true) -> trimmedAvatar
             else -> null
         }
     }

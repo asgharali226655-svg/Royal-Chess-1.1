@@ -20,9 +20,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,6 +45,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -82,9 +86,14 @@ fun AuthScreen(
     externalError: String?,
     isBusy: Boolean,
     isCloudSyncConfigured: Boolean = false,
+    isSendingPasswordReset: Boolean = false,
+    passwordResetFeedback: String? = null,
+    passwordResetIsError: Boolean = false,
     onClearError: () -> Unit,
     onSignIn: (email: String, password: String) -> Unit,
     onCreateAccount: (displayName: String, email: String, password: String) -> Unit,
+    onSendPasswordReset: (email: String) -> Unit = {},
+    onClearPasswordResetFeedback: () -> Unit = {},
     onContinueAsGuest: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -99,6 +108,9 @@ fun AuthScreen(
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
     var confirmPasswordVisible by rememberSaveable { mutableStateOf(false) }
     var localValidationError by rememberSaveable { mutableStateOf<String?>(null) }
+    var showForgotPasswordDialog by rememberSaveable { mutableStateOf(false) }
+    var resetEmailInput by rememberSaveable { mutableStateOf(registeredEmailHint) }
+    var localResetValidationError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val activeError = localValidationError ?: externalError
 
@@ -342,12 +354,45 @@ fun AuthScreen(
                             keyboardType = KeyboardType.Password,
                             imeAction = if (selectedTab == AuthTab.CREATE_ACCOUNT) ImeAction.Next else ImeAction.Done
                         ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                if (selectedTab == AuthTab.SIGN_IN && !isBusy) {
+                                    submit()
+                                }
+                            }
+                        ),
                         colors = fieldColors,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("auth_password_input")
                     )
+
+                    AnimatedVisibility(visible = selectedTab == AuthTab.SIGN_IN) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    resetEmailInput = email.trim()
+                                    localResetValidationError = null
+                                    onClearPasswordResetFeedback()
+                                    showForgotPasswordDialog = true
+                                },
+                                enabled = !isBusy && !isSendingPasswordReset,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("auth_forgot_password_button")
+                            ) {
+                                Text(
+                                    text = "Forgot Password?",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = RoyalBlue
+                                )
+                            }
+                        }
+                    }
 
                     AnimatedVisibility(visible = selectedTab == AuthTab.CREATE_ACCOUNT) {
                         OutlinedTextField(
@@ -396,6 +441,11 @@ fun AuthScreen(
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Password,
                                 imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    if (!isBusy) submit()
+                                }
                             ),
                             colors = fieldColors,
                             shape = RoundedCornerShape(14.dp),
@@ -512,6 +562,178 @@ fun AuthScreen(
                 }
             }
         }
+    }
+
+    if (showForgotPasswordDialog) {
+        val activeResetError = localResetValidationError ?: passwordResetFeedback?.takeIf { passwordResetIsError }
+        val activeResetSuccess = passwordResetFeedback?.takeIf { !passwordResetIsError && localResetValidationError == null }
+
+        fun submitPasswordReset() {
+            localResetValidationError = null
+            val trimmed = resetEmailInput.trim()
+            val parts = trimmed.split("@")
+            if (parts.size != 2 || parts[0].isBlank() || !parts[1].contains(".")) {
+                localResetValidationError = "Please enter a valid email address."
+                return
+            }
+            onSendPasswordReset(trimmed)
+        }
+
+        AlertDialog(
+            onDismissRequest = {
+                if (!isSendingPasswordReset) {
+                    showForgotPasswordDialog = false
+                    localResetValidationError = null
+                    onClearPasswordResetFeedback()
+                }
+            },
+            title = {
+                Text(
+                    text = "Reset Password",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.testTag("auth_forgot_password_dialog")
+                ) {
+                    Text(
+                        text = "Enter your registered Gmail or email address and we will send a Firebase password reset link.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = resetEmailInput,
+                        onValueChange = {
+                            resetEmailInput = it
+                            localResetValidationError = null
+                            if (passwordResetFeedback != null) onClearPasswordResetFeedback()
+                        },
+                        label = { Text("Email Address") },
+                        placeholder = { Text("player@gmail.com") },
+                        enabled = !isSendingPasswordReset,
+                        singleLine = true,
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Email,
+                                contentDescription = null,
+                                tint = RoyalBlue
+                            )
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Email,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                if (!isSendingPasswordReset) submitPasswordReset()
+                            }
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("auth_reset_email_input")
+                    )
+
+                    AnimatedVisibility(visible = activeResetError != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = activeResetError.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = activeResetSuccess != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            border = BorderStroke(1.dp, RoyalBlue.copy(alpha = 0.35f))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircleOutline,
+                                    contentDescription = null,
+                                    tint = RoyalBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = activeResetSuccess.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = ::submitPasswordReset,
+                    enabled = !isSendingPasswordReset,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RoyalBlue,
+                        contentColor = PureWhite
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("auth_send_reset_button")
+                ) {
+                    if (isSendingPasswordReset) {
+                        CircularProgressIndicator(
+                            color = PureWhite,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Sending...")
+                    } else {
+                        Text("Send Reset Link")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showForgotPasswordDialog = false
+                        localResetValidationError = null
+                        onClearPasswordResetFeedback()
+                    },
+                    enabled = !isSendingPasswordReset,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("auth_reset_dismiss_button")
+                ) {
+                    Text(if (activeResetSuccess != null) "Done" else "Cancel")
+                }
+            }
+        )
     }
 }
 
