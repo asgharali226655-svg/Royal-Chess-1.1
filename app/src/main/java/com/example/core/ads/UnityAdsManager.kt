@@ -39,7 +39,7 @@ data class UnityAdsUiState(
 /**
  * Native Android Unity Ads SDK manager for Royal Chess v1.1.
  *
- * - Android Game ID: "600484667"
+ * - Android Game ID: "800484667"
  * - Banner placement: "BP_Banner_Android" (with AdMob fallback in BannerAdView, hidden for VIP)
  * - Post-match Interstitial placement: "BP_Interstitial_Android" (loaded lazily on demand and
  *   shown smoothly after Checkmate/Draw before returning to Home/Lobby; gracefully falls back
@@ -50,7 +50,7 @@ data class UnityAdsUiState(
 object UnityAdsManager {
     private const val TAG = "RoyalChessUnityAds"
 
-    const val UNITY_ANDROID_GAME_ID = "600484667"
+    const val UNITY_ANDROID_GAME_ID = "800484667"
     const val PLACEMENT_INTERSTITIAL = "BP_Interstitial_Android"
     const val PLACEMENT_REWARDED = "BP_Rewarded_Android"
     const val PLACEMENT_BANNER = "BP_Banner_Android"

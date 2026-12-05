@@ -565,6 +565,7 @@ private fun RoyalChessNavHost(
                     viewModel.startGlobalMatchmaking(onMatchReady = onNavigateToOnlineMatch)
                 },
                 onCancelGlobalMatchmaking = viewModel::cancelGlobalMatchmaking,
+                onDismissNoInternetDialog = viewModel::dismissNoInternetDialog,
                 onPlayWithFriend = onOpenFriendRoom,
                 onLaunchOfflinePractice = { mode ->
                     viewModel.setOfflineMode(mode)

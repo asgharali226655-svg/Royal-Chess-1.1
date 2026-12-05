@@ -28,6 +28,8 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -40,6 +42,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -82,6 +85,7 @@ fun PlayOnlineScreen(
     onSelectTimeControl: (TimeControl) -> Unit,
     onStartGlobalMatchmaking: () -> Unit,
     onCancelGlobalMatchmaking: () -> Unit,
+    onDismissNoInternetDialog: () -> Unit = {},
     onPlayWithFriend: () -> Unit,
     onLaunchOfflinePractice: (OfflineOpponentMode) -> Unit,
     onOpenAuth: () -> Unit,
@@ -510,5 +514,58 @@ fun PlayOnlineScreen(
                 }
             }
         }
+    }
+
+    if (matchmakingState.showNoInternetDialog) {
+        AlertDialog(
+            onDismissRequest = onDismissNoInternetDialog,
+            modifier = Modifier.testTag("play_online_no_internet_dialog"),
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.WifiOff,
+                    contentDescription = null,
+                    tint = RoyalError,
+                    modifier = Modifier.size(32.dp)
+                )
+            },
+            title = {
+                Text(
+                    text = "No Internet Connection",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Text(
+                    text = matchmakingState.noInternetMessage.ifBlank {
+                        "Mobile data or Wi-Fi is off, or there is no active internet package. Please turn on internet access and try again."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDismissNoInternetDialog()
+                        onStartGlobalMatchmaking()
+                    },
+                    modifier = Modifier.testTag("no_internet_retry_button"),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RoyalBlue,
+                        contentColor = PureWhite
+                    )
+                ) {
+                    Text("Try Again")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissNoInternetDialog,
+                    modifier = Modifier.testTag("no_internet_dismiss_button")
+                ) {
+                    Text("OK")
+                }
+            }
+        )
     }
 }

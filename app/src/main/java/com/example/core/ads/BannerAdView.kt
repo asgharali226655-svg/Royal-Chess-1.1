@@ -53,7 +53,7 @@ import com.unity3d.services.banners.UnityBannerSize
 
 /**
  * Reusable, layout-safe Banner Ad container supporting Unity Ads ([UnityAdsManager.PLACEMENT_BANNER]
- * = "BP_Banner_Android" on Game ID "600484667") with seamless Google AdMob fallback.
+ * = "BP_Banner_Android" on Game ID "800484667") with seamless Google AdMob fallback.
  *
  * Remains completely hidden (`View.GONE` / `0.dp` height with no visible chrome) when Royal VIP Pass
  * is active or until an actual banner fills cleanly, and cleans up native banner views on disposal.

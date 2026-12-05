@@ -28,6 +28,7 @@ import org.webrtc.IceCandidate
 import org.webrtc.Logging
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
+import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
@@ -37,6 +38,26 @@ import org.webrtc.SessionDescription
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+
+enum class VoiceConnectionStatus {
+    IDLE,
+    WAITING_FOR_PEER,
+    CONNECTING,
+    CONNECTED,
+    DISCONNECTED,
+    FAILED,
+    BOT_MATCH,
+    PERMISSION_DENIED,
+    UNAVAILABLE
+}
+
+@Immutable
+data class VoiceIceConfig(
+    val stunUrls: List<String> = VoiceChatManager.DEFAULT_STUN_URLS,
+    val turnUrl: String = VoiceChatManager.DEFAULT_TURN_URL,
+    val turnUsername: String = VoiceChatManager.DEFAULT_TURN_USERNAME,
+    val turnCredential: String = VoiceChatManager.DEFAULT_TURN_CREDENTIAL
+)
 
 @Immutable
 data class VoiceChatUiState(
@@ -48,7 +69,8 @@ data class VoiceChatUiState(
     val isBotMatch: Boolean = false,
     val isPermissionDenied: Boolean = false,
     val remotePeerInVoice: Boolean = false,
-    val statusText: String = "Voice muted — tap mic to talk"
+    val connectionStatus: VoiceConnectionStatus = VoiceConnectionStatus.IDLE,
+    val statusText: String = "Muted — tap mic to talk"
 )
 
 /**
@@ -58,7 +80,7 @@ data class VoiceChatUiState(
  *
  * Signaling path:
  *   `{online_matches|private_rooms}/{roomCode}/webrtc/signaling`
- *     - fields: `offer` { type, sdp }, `answer` { type, sdp }
+ *     - fields: `offer` { type, sdp, sessionToken }, `answer` { type, sdp, forOfferToken }
  *     - subcollections: `caller_candidates`, `callee_candidates`
  */
 class VoiceChatManager(context: Context) {
@@ -73,6 +95,7 @@ class VoiceChatManager(context: Context) {
     private val stateLock = Any()
 
     private var peerConnection: PeerConnection? = null
+    private var audioTransceiver: RtpTransceiver? = null
     private var localAudioSource: AudioSource? = null
     private var localAudioTrack: AudioTrack? = null
     private var remoteAudioTrack: AudioTrack? = null
@@ -85,13 +108,17 @@ class VoiceChatManager(context: Context) {
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
     private val addedCandidateKeys = mutableSetOf<String>()
     private var hasSetRemoteDescription = false
-    private var answerSubmitted = false
+    private var lastAppliedAnswerKey: String? = null
+    private var lastHandledOfferKey: String? = null
+    private var iceRestartAttemptedForSession = false
 
     private var activeRoomCode: String? = null
     private var activeIsPrivateRoom: Boolean = false
     private var activeIsCaller: Boolean = true
     private var activeUserId: String = ""
     private var activeSessionToken: Long = 0L
+    private var activeHasAudioPermission: Boolean = false
+    private var isRoomWaitingForOpponent: Boolean = false
 
     private var audioFocusRequest: AudioFocusRequest? = null
     private var hasAudioFocus = false
@@ -105,11 +132,70 @@ class VoiceChatManager(context: Context) {
         private var sharedAudioDeviceModule: JavaAudioDeviceModule? = null
         private val factoryLock = Any()
 
-        private val STUN_SERVERS = listOf(
-            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer()
+        // Public STUN servers + TURN placeholders/hooks for carrier-NAT mobile networks.
+        // Configure TURN credentials at startup or runtime via configureTurnServer(...).
+        val DEFAULT_STUN_URLS: List<String> = listOf(
+            "stun:stun.l.google.com:19302",
+            "stun:stun1.l.google.com:19302",
+            "stun:stun2.l.google.com:19302",
+            "stun:stun3.l.google.com:19302",
+            "stun:stun4.l.google.com:19302"
         )
+        const val TURN_URL_PLACEHOLDER = "turn:your-turn-server.example.com:3478?transport=udp"
+        const val DEFAULT_TURN_URL = ""
+        const val DEFAULT_TURN_USERNAME = ""
+        const val DEFAULT_TURN_CREDENTIAL = ""
+
+        @Volatile
+        private var iceConfig = VoiceIceConfig()
+
+        fun configureTurnServer(
+            turnUrl: String,
+            username: String,
+            credential: String,
+            extraStunUrls: List<String> = DEFAULT_STUN_URLS
+        ) {
+            iceConfig = VoiceIceConfig(
+                stunUrls = extraStunUrls.ifEmpty { DEFAULT_STUN_URLS },
+                turnUrl = turnUrl.trim(),
+                turnUsername = username.trim(),
+                turnCredential = credential
+            )
+        }
+
+        fun currentIceConfig(): VoiceIceConfig = iceConfig
+
+        fun buildIceServers(config: VoiceIceConfig = iceConfig): List<PeerConnection.IceServer> {
+            val servers = mutableListOf<PeerConnection.IceServer>()
+            config.stunUrls
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .forEach { stunUrl ->
+                    servers.add(PeerConnection.IceServer.builder(stunUrl).createIceServer())
+                }
+
+            val rawTurnUrls = config.turnUrl
+                .split(',')
+                .map { it.trim() }
+                .filter {
+                    it.isNotBlank() &&
+                        it != TURN_URL_PLACEHOLDER &&
+                        !it.contains("your-turn-server", ignoreCase = true)
+                }
+
+            rawTurnUrls.forEach { turnEntry ->
+                val builder = PeerConnection.IceServer.builder(turnEntry)
+                if (config.turnUsername.isNotBlank()) {
+                    builder.setUsername(config.turnUsername)
+                }
+                if (config.turnCredential.isNotBlank()) {
+                    builder.setPassword(config.turnCredential)
+                }
+                servers.add(builder.createIceServer())
+            }
+            return servers
+        }
 
         private fun ensureFactory(appContext: Context): Pair<PeerConnectionFactory, JavaAudioDeviceModule>? {
             synchronized(factoryLock) {
@@ -186,17 +272,55 @@ class VoiceChatManager(context: Context) {
             isMicMuted = true,
             isConnected = false,
             isConnecting = false,
-            statusText = "Bot Match — Voice chat unavailable"
+            connectionStatus = VoiceConnectionStatus.BOT_MATCH,
+            statusText = "Bot Match — Voice unavailable"
         )
     }
 
     fun markPermissionDenied() {
-        _state.update {
-            it.copy(
+        _state.update { current ->
+            current.copy(
                 isMicMuted = true,
                 isPermissionDenied = true,
-                statusText = "Permission Denied — Enable Microphone to talk"
+                connectionStatus = if (current.isConnected) current.connectionStatus else VoiceConnectionStatus.PERMISSION_DENIED,
+                statusText = buildStatusLabel(
+                    connectionStatus = if (current.isConnected) VoiceConnectionStatus.CONNECTED else VoiceConnectionStatus.PERMISSION_DENIED,
+                    isMicMuted = true,
+                    isOpponentMuted = current.isOpponentMuted,
+                    isPermissionDenied = true
+                )
             )
+        }
+    }
+
+    fun setRoomWaitingForOpponent(waiting: Boolean) {
+        executor.execute {
+            if (isRoomWaitingForOpponent == waiting) return@execute
+            isRoomWaitingForOpponent = waiting
+            val current = _state.value
+            if (current.isBotMatch || current.isConnected) return@execute
+            if (current.connectionStatus == VoiceConnectionStatus.FAILED ||
+                current.connectionStatus == VoiceConnectionStatus.UNAVAILABLE
+            ) {
+                return@execute
+            }
+            val nextStatus = if (waiting) {
+                VoiceConnectionStatus.WAITING_FOR_PEER
+            } else {
+                VoiceConnectionStatus.CONNECTING
+            }
+            _state.update { state ->
+                state.copy(
+                    isConnecting = !waiting,
+                    connectionStatus = nextStatus,
+                    statusText = buildStatusLabel(
+                        connectionStatus = nextStatus,
+                        isMicMuted = state.isMicMuted,
+                        isOpponentMuted = state.isOpponentMuted,
+                        isPermissionDenied = state.isPermissionDenied
+                    )
+                )
+            }
         }
     }
 
@@ -205,23 +329,32 @@ class VoiceChatManager(context: Context) {
         userId: String,
         isCaller: Boolean,
         isPrivateRoom: Boolean,
-        hasAudioPermission: Boolean
+        hasAudioPermission: Boolean,
+        waitingForOpponent: Boolean = false
     ) {
         val cleanRoom = roomCode.trim().uppercase()
         if (cleanRoom.isBlank()) return
 
         executor.execute {
-            val isSameRoom = activeRoomCode == cleanRoom &&
-                activeIsPrivateRoom == isPrivateRoom &&
-                peerConnection != null
+            activeHasAudioPermission = hasAudioPermission
+            isRoomWaitingForOpponent = waitingForOpponent
 
-            if (isSameRoom) {
+            val currentStatus = _state.value.connectionStatus
+            val isSameLiveRoom = activeRoomCode == cleanRoom &&
+                activeIsPrivateRoom == isPrivateRoom &&
+                peerConnection != null &&
+                currentStatus != VoiceConnectionStatus.FAILED &&
+                currentStatus != VoiceConnectionStatus.UNAVAILABLE
+
+            if (isSameLiveRoom) {
                 if (hasAudioPermission && localAudioTrack == null) {
-                    attachLocalAudioTrackLocked(cleanRoom, userId)
+                    attachLocalAudioTrackLocked(cleanRoom, userId.ifBlank { activeUserId })
                 }
                 return@execute
             }
 
+            val preserveMicUnmuted = !_state.value.isMicMuted && hasAudioPermission
+            val preserveSpeakerMuted = _state.value.isOpponentMuted
             teardownPeerLocked()
 
             activeRoomCode = cleanRoom
@@ -229,6 +362,8 @@ class VoiceChatManager(context: Context) {
             activeIsCaller = isCaller
             activeUserId = userId.ifBlank { "player_${System.currentTimeMillis()}" }
             activeSessionToken = System.currentTimeMillis()
+            activeHasAudioPermission = hasAudioPermission
+            isRoomWaitingForOpponent = waitingForOpponent
             val token = activeSessionToken
 
             if (!FirebaseAvailability.isConfigured(appContext)) {
@@ -236,8 +371,10 @@ class VoiceChatManager(context: Context) {
                     isConnected = false,
                     isConnecting = false,
                     isMicMuted = true,
+                    isOpponentMuted = preserveSpeakerMuted,
                     isBotMatch = false,
-                    statusText = "Voice chat requires Firebase connection"
+                    connectionStatus = VoiceConnectionStatus.UNAVAILABLE,
+                    statusText = "Voice unavailable offline"
                 )
                 return@execute
             }
@@ -248,29 +385,51 @@ class VoiceChatManager(context: Context) {
                     isConnected = false,
                     isConnecting = false,
                     isMicMuted = true,
-                    statusText = "Voice engine unavailable on this device"
+                    isOpponentMuted = preserveSpeakerMuted,
+                    connectionStatus = VoiceConnectionStatus.UNAVAILABLE,
+                    statusText = "Voice engine unavailable"
                 )
                 return@execute
             }
 
             val (factory, adm) = factoryPair
             audioDeviceModule = adm
-            adm.setSpeakerMute(_state.value.isOpponentMuted)
+            adm.setMicrophoneMute(!preserveMicUnmuted)
+            adm.setSpeakerMute(preserveSpeakerMuted)
             configureAudioFocusForVoice(speakerOn = _state.value.isSpeakerOn)
 
+            val initialConnStatus = if (waitingForOpponent) {
+                VoiceConnectionStatus.WAITING_FOR_PEER
+            } else {
+                VoiceConnectionStatus.CONNECTING
+            }
             _state.update {
                 it.copy(
                     isBotMatch = false,
-                    isConnecting = true,
+                    isMicMuted = !preserveMicUnmuted,
+                    isOpponentMuted = preserveSpeakerMuted,
+                    isConnecting = !waitingForOpponent,
                     isConnected = false,
                     isPermissionDenied = false,
-                    statusText = "Connecting WebRTC voice..."
+                    connectionStatus = initialConnStatus,
+                    statusText = buildStatusLabel(
+                        connectionStatus = initialConnStatus,
+                        isMicMuted = !preserveMicUnmuted,
+                        isOpponentMuted = preserveSpeakerMuted,
+                        isPermissionDenied = false
+                    )
                 )
             }
 
             val db = runCatching { FirebaseFirestore.getInstance() }.getOrNull()
             if (db == null) {
-                _state.update { it.copy(isConnecting = false, statusText = "Voice signaling unavailable") }
+                _state.update {
+                    it.copy(
+                        isConnecting = false,
+                        connectionStatus = VoiceConnectionStatus.UNAVAILABLE,
+                        statusText = "Voice signaling unavailable"
+                    )
+                }
                 return@execute
             }
 
@@ -281,28 +440,40 @@ class VoiceChatManager(context: Context) {
                 .document("signaling")
             signalingDocRef = docRef
 
-            val rtcConfig = PeerConnection.RTCConfiguration(STUN_SERVERS).apply {
+            val rtcConfig = PeerConnection.RTCConfiguration(buildIceServers()).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+                iceTransportsType = PeerConnection.IceTransportsType.ALL
+                tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
+                bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+                rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
             }
 
             val pc = factory.createPeerConnection(rtcConfig, createPeerObserver(token, docRef, isCaller))
             if (pc == null) {
-                _state.update { it.copy(isConnecting = false, statusText = "Could not start WebRTC connection") }
+                _state.update {
+                    it.copy(
+                        isConnecting = false,
+                        connectionStatus = VoiceConnectionStatus.FAILED,
+                        statusText = "Could not start voice connection"
+                    )
+                }
                 return@execute
             }
             peerConnection = pc
 
+            // Always create a SEND_RECV audio transceiver so SDP negotiates two-way audio
+            // immediately without waiting for a manual connect step or failing if mic
+            // permission is granted mid-match.
+            audioTransceiver = runCatching {
+                pc.addTransceiver(
+                    MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
+                    RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+                )
+            }.getOrNull()
+
             if (hasAudioPermission) {
                 attachLocalAudioTrackLocked(cleanRoom, activeUserId)
-            } else {
-                // Still add receive-only audio transceiver so we can hear the opponent even while mic is off
-                runCatching {
-                    pc.addTransceiver(
-                        org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
-                        RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
-                    )
-                }
             }
 
             if (isCaller) {
@@ -321,24 +492,62 @@ class VoiceChatManager(context: Context) {
         }
 
         executor.execute {
+            activeHasAudioPermission = hasAudioPermission
             val room = activeRoomCode
-            if (!muted && hasAudioPermission && localAudioTrack == null && room != null && peerConnection != null) {
-                // Permission was just granted after joining receive-only: rebuild peer cleanly with mic track
+            val currentConnStatus = _state.value.connectionStatus
+
+            if (!muted && hasAudioPermission && room != null &&
+                (peerConnection == null || currentConnStatus == VoiceConnectionStatus.FAILED || currentConnStatus == VoiceConnectionStatus.DISCONNECTED)
+            ) {
                 val caller = activeIsCaller
                 val isPrivate = activeIsPrivateRoom
                 val uid = activeUserId
-                _state.update { it.copy(isMicMuted = false, isPermissionDenied = false) }
+                val waiting = isRoomWaitingForOpponent
+                _state.update {
+                    it.copy(
+                        isMicMuted = false,
+                        isPermissionDenied = false,
+                        isConnecting = true,
+                        connectionStatus = VoiceConnectionStatus.CONNECTING,
+                        statusText = buildStatusLabel(
+                            connectionStatus = VoiceConnectionStatus.CONNECTING,
+                            isMicMuted = false,
+                            isOpponentMuted = it.isOpponentMuted,
+                            isPermissionDenied = false
+                        )
+                    )
+                }
                 teardownPeerLocked()
-                executor.execute {
+                joinRoom(
+                    roomCode = room,
+                    userId = uid,
+                    isCaller = caller,
+                    isPrivateRoom = isPrivate,
+                    hasAudioPermission = true,
+                    waitingForOpponent = waiting
+                )
+                return@execute
+            }
+
+            if (!muted && hasAudioPermission && localAudioTrack == null && room != null && peerConnection != null) {
+                val attached = attachLocalAudioTrackLocked(room, activeUserId)
+                if (!attached) {
+                    val caller = activeIsCaller
+                    val isPrivate = activeIsPrivateRoom
+                    val uid = activeUserId
+                    val waiting = isRoomWaitingForOpponent
+                    _state.update { it.copy(isMicMuted = false, isPermissionDenied = false) }
+                    teardownPeerLocked()
                     joinRoom(
                         roomCode = room,
                         userId = uid,
                         isCaller = caller,
                         isPrivateRoom = isPrivate,
-                        hasAudioPermission = true
+                        hasAudioPermission = true,
+                        waitingForOpponent = waiting
                     )
+                    return@execute
                 }
-                return@execute
             }
 
             localAudioTrack?.setEnabled(!muted)
@@ -352,41 +561,43 @@ class VoiceChatManager(context: Context) {
                     isMicMuted = muted,
                     isPermissionDenied = false,
                     statusText = buildStatusLabel(
-                        isConnected = current.isConnected,
-                        isConnecting = current.isConnecting,
+                        connectionStatus = current.connectionStatus,
                         isMicMuted = muted,
                         isOpponentMuted = current.isOpponentMuted,
-                        remotePeerInVoice = current.remotePeerInVoice
+                        isPermissionDenied = false
                     )
                 )
             }
         }
     }
 
+    /**
+     * Toggles incoming opponent speaker mute independently of outgoing microphone state.
+     */
+    fun toggleIncomingSpeakerMute() {
+        val nextMuted = !_state.value.isOpponentMuted
+        setOpponentAudioMuted(nextMuted)
+    }
+
     fun toggleSpeaker() {
-        val nextSpeaker = !_state.value.isSpeakerOn
-        _state.update { it.copy(isSpeakerOn = nextSpeaker) }
-        executor.execute {
-            runCatching {
-                audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
-                applySpeakerRouting(audioManager, nextSpeaker)
-            }
-        }
+        toggleIncomingSpeakerMute()
     }
 
     fun setOpponentAudioMuted(muted: Boolean) {
         executor.execute {
             remoteAudioTrack?.setEnabled(!muted)
             audioDeviceModule?.setSpeakerMute(muted)
+            if (!muted) {
+                configureAudioFocusForVoice(speakerOn = _state.value.isSpeakerOn)
+            }
             _state.update { current ->
                 current.copy(
                     isOpponentMuted = muted,
                     statusText = buildStatusLabel(
-                        isConnected = current.isConnected,
-                        isConnecting = current.isConnecting,
+                        connectionStatus = current.connectionStatus,
                         isMicMuted = current.isMicMuted,
                         isOpponentMuted = muted,
-                        remotePeerInVoice = current.remotePeerInVoice
+                        isPermissionDenied = current.isPermissionDenied
                     )
                 )
             }
@@ -402,10 +613,10 @@ class VoiceChatManager(context: Context) {
         }
     }
 
-    private fun attachLocalAudioTrackLocked(roomCode: String, userId: String) {
-        val pc = peerConnection ?: return
-        val factory = sharedFactory ?: return
-        runCatching {
+    private fun attachLocalAudioTrackLocked(roomCode: String, userId: String): Boolean {
+        val pc = peerConnection ?: return false
+        val factory = sharedFactory ?: return false
+        return runCatching {
             val constraints = MediaConstraints().apply {
                 mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
                 mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
@@ -418,22 +629,44 @@ class VoiceChatManager(context: Context) {
             val muted = _state.value.isMicMuted
             track.setEnabled(!muted)
             audioDeviceModule?.setMicrophoneMute(muted)
-            pc.addTrack(track, listOf("royal_stream_${roomCode}_${userId}"))
-            localAudioSource = source
-            localAudioTrack = track
+
+            val transceiver = audioTransceiver ?: pc.transceivers.firstOrNull {
+                it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO
+            }
+            val attachedToSender = if (transceiver != null) {
+                transceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                transceiver.sender.setTrack(track, false)
+            } else {
+                pc.addTrack(track, listOf("royal_stream_${roomCode}_${userId}"))
+                true
+            }
+
+            if (attachedToSender) {
+                localAudioSource = source
+                localAudioTrack = track
+                true
+            } else {
+                runCatching { track.dispose() }
+                runCatching { source.dispose() }
+                false
+            }
         }.onFailure { error ->
             Log.w(TAG, "Failed to attach local audio track: ${error.message}")
-        }
+        }.getOrDefault(false)
     }
 
     private fun startCallerSignalingLocked(
         pc: PeerConnection,
         docRef: DocumentReference,
-        token: Long
+        token: Long,
+        iceRestart: Boolean = false
     ) {
         val offerConstraints = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
+            if (iceRestart) {
+                mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+            }
         }
 
         pc.createOffer(object : SimpleSdpObserver() {
@@ -446,7 +679,8 @@ class VoiceChatManager(context: Context) {
                             val offerPayload = mapOf(
                                 "offer" to mapOf(
                                     "type" to sdp.type.canonicalForm(),
-                                    "sdp" to sdp.description
+                                    "sdp" to sdp.description,
+                                    "sessionToken" to token
                                 ),
                                 "callerUid" to activeUserId,
                                 "sessionToken" to token,
@@ -466,28 +700,40 @@ class VoiceChatManager(context: Context) {
             }
         }, offerConstraints)
 
-        // Listen for opponent's SDP answer
-        signalingListener = docRef.addSnapshotListener { snapshot, error ->
-            if (error != null || snapshot == null || !snapshot.exists()) return@addSnapshotListener
-            executor.execute {
-                if (token != activeSessionToken || hasSetRemoteDescription) return@execute
-                @Suppress("UNCHECKED_CAST")
-                val answerMap = snapshot.get("answer") as? Map<String, Any?> ?: return@execute
-                val sdpText = answerMap["sdp"] as? String ?: return@execute
-                val typeStr = answerMap["type"] as? String ?: "answer"
-                val type = SessionDescription.Type.fromCanonicalForm(typeStr)
-                val remoteDesc = SessionDescription(type, sdpText)
-                hasSetRemoteDescription = true
-                peerConnection?.setRemoteDescription(object : SimpleSdpObserver() {
-                    override fun onSetSuccess() {
-                        executor.execute { flushPendingRemoteCandidatesLocked() }
+        if (signalingListener == null) {
+            // Listen for opponent's SDP answer (supports reconnects / fresh answers)
+            signalingListener = docRef.addSnapshotListener { snapshot, error ->
+                if (error != null || snapshot == null || !snapshot.exists()) return@addSnapshotListener
+                executor.execute {
+                    if (token != activeSessionToken) return@execute
+                    @Suppress("UNCHECKED_CAST")
+                    val answerMap = snapshot.get("answer") as? Map<String, Any?> ?: return@execute
+                    val sdpText = answerMap["sdp"] as? String ?: return@execute
+                    val forOfferToken = (answerMap["forOfferToken"] as? Number)?.toLong()
+                    if (forOfferToken != null && forOfferToken != token) {
+                        // Ignore stale answer from a previous caller session
+                        return@execute
                     }
-                }, remoteDesc)
+                    val answerKey = "${forOfferToken ?: 0L}:${sdpText.hashCode()}"
+                    if (lastAppliedAnswerKey == answerKey) return@execute
+
+                    val typeStr = answerMap["type"] as? String ?: "answer"
+                    val type = SessionDescription.Type.fromCanonicalForm(typeStr)
+                    val remoteDesc = SessionDescription(type, sdpText)
+                    lastAppliedAnswerKey = answerKey
+                    hasSetRemoteDescription = true
+                    peerConnection?.setRemoteDescription(object : SimpleSdpObserver() {
+                        override fun onSetSuccess() {
+                            executor.execute { flushPendingRemoteCandidatesLocked() }
+                        }
+                    }, remoteDesc)
+                }
             }
         }
 
-        // Listen for callee ICE candidates
-        listenForRemoteCandidatesLocked(docRef.collection("callee_candidates"), token)
+        if (remoteCandidatesListener == null) {
+            listenForRemoteCandidatesLocked(docRef.collection("callee_candidates"), token)
+        }
     }
 
     private fun startCalleeSignalingLocked(
@@ -498,15 +744,21 @@ class VoiceChatManager(context: Context) {
         signalingListener = docRef.addSnapshotListener { snapshot, error ->
             if (error != null || snapshot == null || !snapshot.exists()) return@addSnapshotListener
             executor.execute {
-                if (token != activeSessionToken || answerSubmitted) return@execute
+                if (token != activeSessionToken) return@execute
                 @Suppress("UNCHECKED_CAST")
                 val offerMap = snapshot.get("offer") as? Map<String, Any?> ?: return@execute
                 val sdpText = offerMap["sdp"] as? String ?: return@execute
+                val offerToken = (offerMap["sessionToken"] as? Number)?.toLong()
+                    ?: snapshot.getLong("sessionToken")
+                    ?: 0L
+                val offerKey = "$offerToken:${sdpText.hashCode()}"
+                if (lastHandledOfferKey == offerKey) return@execute
+
+                lastHandledOfferKey = offerKey
+                hasSetRemoteDescription = true
                 val typeStr = offerMap["type"] as? String ?: "offer"
                 val type = SessionDescription.Type.fromCanonicalForm(typeStr)
                 val remoteOffer = SessionDescription(type, sdpText)
-                answerSubmitted = true
-                hasSetRemoteDescription = true
 
                 pc.setRemoteDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() {
@@ -527,7 +779,8 @@ class VoiceChatManager(context: Context) {
                                                 val answerPayload = mapOf(
                                                     "answer" to mapOf(
                                                         "type" to sdp.type.canonicalForm(),
-                                                        "sdp" to sdp.description
+                                                        "sdp" to sdp.description,
+                                                        "forOfferToken" to offerToken
                                                     ),
                                                     "calleeUid" to activeUserId,
                                                     "updatedAt" to FieldValue.serverTimestamp()
@@ -547,7 +800,6 @@ class VoiceChatManager(context: Context) {
             }
         }
 
-        // Listen for caller ICE candidates
         listenForRemoteCandidatesLocked(docRef.collection("caller_candidates"), token)
     }
 
@@ -561,6 +813,10 @@ class VoiceChatManager(context: Context) {
                 if (token != activeSessionToken) return@execute
                 for (doc in snapshot.documents) {
                     if (!addedCandidateKeys.add(doc.id)) continue
+                    val candidateToken = doc.getLong("sessionToken")
+                    // If this is a newer match/session document from same side, skip ultra-old candidates only when mismatched?
+                    // Keeping all candidates for active room unless explicitly obsolete helps avoid missed fast candidates.
+                    if (candidateToken != null && candidateToken < 0L) continue
                     val sdpMid = doc.getString("sdpMid") ?: continue
                     val sdpMLineIndex = (doc.getLong("sdpMLineIndex") ?: 0L).toInt()
                     val candidateSdp = doc.getString("candidate") ?: continue
@@ -598,6 +854,7 @@ class VoiceChatManager(context: Context) {
                     "sdpMid" to candidate.sdpMid,
                     "sdpMLineIndex" to candidate.sdpMLineIndex,
                     "candidate" to candidate.sdp,
+                    "sessionToken" to token,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
                 docRef.collection(localCandidatesCollection).add(payload)
@@ -610,42 +867,116 @@ class VoiceChatManager(context: Context) {
                     when (newState) {
                         PeerConnection.IceConnectionState.CONNECTED,
                         PeerConnection.IceConnectionState.COMPLETED -> {
+                            iceRestartAttemptedForSession = false
                             _state.update { current ->
                                 current.copy(
                                     isConnected = true,
                                     isConnecting = false,
                                     remotePeerInVoice = true,
+                                    connectionStatus = VoiceConnectionStatus.CONNECTED,
                                     statusText = buildStatusLabel(
-                                        isConnected = true,
-                                        isConnecting = false,
+                                        connectionStatus = VoiceConnectionStatus.CONNECTED,
                                         isMicMuted = current.isMicMuted,
                                         isOpponentMuted = current.isOpponentMuted,
-                                        remotePeerInVoice = true
+                                        isPermissionDenied = current.isPermissionDenied
                                     )
                                 )
                             }
                         }
                         PeerConnection.IceConnectionState.CHECKING -> {
+                            val nextStatus = if (isRoomWaitingForOpponent) {
+                                VoiceConnectionStatus.WAITING_FOR_PEER
+                            } else {
+                                VoiceConnectionStatus.CONNECTING
+                            }
                             _state.update { current ->
                                 current.copy(
-                                    isConnecting = true,
-                                    statusText = "Connecting WebRTC audio..."
+                                    isConnecting = !isRoomWaitingForOpponent,
+                                    connectionStatus = nextStatus,
+                                    statusText = buildStatusLabel(
+                                        connectionStatus = nextStatus,
+                                        isMicMuted = current.isMicMuted,
+                                        isOpponentMuted = current.isOpponentMuted,
+                                        isPermissionDenied = current.isPermissionDenied
+                                    )
                                 )
                             }
                         }
-                        PeerConnection.IceConnectionState.DISCONNECTED,
-                        PeerConnection.IceConnectionState.FAILED,
+                        PeerConnection.IceConnectionState.DISCONNECTED -> {
+                            // Automatically attempt ICE restart when caller drops between Wi-Fi / Mobile Data
+                            if (isCaller && !iceRestartAttemptedForSession) {
+                                iceRestartAttemptedForSession = true
+                                peerConnection?.let { pc ->
+                                    runCatching { pc.restartIce() }
+                                    startCallerSignalingLocked(pc, docRef, token, iceRestart = true)
+                                }
+                            }
+                            val nextStatus = if (isRoomWaitingForOpponent) {
+                                VoiceConnectionStatus.WAITING_FOR_PEER
+                            } else {
+                                VoiceConnectionStatus.DISCONNECTED
+                            }
+                            _state.update { current ->
+                                current.copy(
+                                    isConnected = false,
+                                    isConnecting = !isRoomWaitingForOpponent,
+                                    remotePeerInVoice = false,
+                                    connectionStatus = nextStatus,
+                                    statusText = buildStatusLabel(
+                                        connectionStatus = nextStatus,
+                                        isMicMuted = current.isMicMuted,
+                                        isOpponentMuted = current.isOpponentMuted,
+                                        isPermissionDenied = current.isPermissionDenied
+                                    )
+                                )
+                            }
+                        }
+                        PeerConnection.IceConnectionState.FAILED -> {
+                            if (isCaller && !iceRestartAttemptedForSession) {
+                                iceRestartAttemptedForSession = true
+                                peerConnection?.let { pc ->
+                                    runCatching { pc.restartIce() }
+                                    startCallerSignalingLocked(pc, docRef, token, iceRestart = true)
+                                }
+                                _state.update { current ->
+                                    current.copy(
+                                        isConnected = false,
+                                        isConnecting = true,
+                                        remotePeerInVoice = false,
+                                        connectionStatus = VoiceConnectionStatus.DISCONNECTED,
+                                        statusText = buildStatusLabel(
+                                            connectionStatus = VoiceConnectionStatus.DISCONNECTED,
+                                            isMicMuted = current.isMicMuted,
+                                            isOpponentMuted = current.isOpponentMuted,
+                                            isPermissionDenied = current.isPermissionDenied
+                                        )
+                                    )
+                                }
+                            } else {
+                                _state.update { current ->
+                                    current.copy(
+                                        isConnected = false,
+                                        isConnecting = false,
+                                        remotePeerInVoice = false,
+                                        connectionStatus = VoiceConnectionStatus.FAILED,
+                                        statusText = buildStatusLabel(
+                                            connectionStatus = VoiceConnectionStatus.FAILED,
+                                            isMicMuted = current.isMicMuted,
+                                            isOpponentMuted = current.isOpponentMuted,
+                                            isPermissionDenied = current.isPermissionDenied
+                                        )
+                                    )
+                                }
+                            }
+                        }
                         PeerConnection.IceConnectionState.CLOSED -> {
                             _state.update { current ->
                                 current.copy(
                                     isConnected = false,
                                     isConnecting = false,
                                     remotePeerInVoice = false,
-                                    statusText = if (current.isMicMuted) {
-                                        "Waiting for opponent voice..."
-                                    } else {
-                                        "Mic On • Waiting for opponent"
-                                    }
+                                    connectionStatus = VoiceConnectionStatus.IDLE,
+                                    statusText = "Voice disconnected"
                                 )
                             }
                         }
@@ -665,11 +996,10 @@ class VoiceChatManager(context: Context) {
                         current.copy(
                             remotePeerInVoice = true,
                             statusText = buildStatusLabel(
-                                isConnected = current.isConnected,
-                                isConnecting = current.isConnecting,
+                                connectionStatus = current.connectionStatus,
                                 isMicMuted = current.isMicMuted,
                                 isOpponentMuted = current.isOpponentMuted,
-                                remotePeerInVoice = true
+                                isPermissionDenied = current.isPermissionDenied
                             )
                         )
                     }
@@ -712,6 +1042,7 @@ class VoiceChatManager(context: Context) {
             localAudioTrack = null
             localAudioSource = null
             remoteAudioTrack = null
+            audioTransceiver = null
 
             runCatching { peerConnection?.close() }
             runCatching { peerConnection?.dispose() }
@@ -720,7 +1051,9 @@ class VoiceChatManager(context: Context) {
             pendingRemoteCandidates.clear()
             addedCandidateKeys.clear()
             hasSetRemoteDescription = false
-            answerSubmitted = false
+            lastAppliedAnswerKey = null
+            lastHandledOfferKey = null
+            iceRestartAttemptedForSession = false
             activeRoomCode = null
 
             releaseAudioFocus()
@@ -776,21 +1109,36 @@ class VoiceChatManager(context: Context) {
     }
 
     private fun buildStatusLabel(
-        isConnected: Boolean,
-        isConnecting: Boolean,
+        connectionStatus: VoiceConnectionStatus,
         isMicMuted: Boolean,
         isOpponentMuted: Boolean,
-        remotePeerInVoice: Boolean
+        isPermissionDenied: Boolean
     ): String {
-        return when {
-            isOpponentMuted -> "Opponent audio muted"
-            isConnected && !isMicMuted -> "Mic On • WebRTC Live"
-            isConnected && isMicMuted -> "Muted • Hearing opponent"
-            isConnecting && !isMicMuted -> "Mic On • Connecting peer..."
-            isConnecting -> "Connecting WebRTC voice..."
-            !isMicMuted -> "Mic On • Waiting for opponent"
-            remotePeerInVoice -> "Muted • Opponent ready"
-            else -> "Muted — tap mic to talk"
+        val micPart = when {
+            isPermissionDenied -> "Mic permission required"
+            isMicMuted -> "Muted"
+            else -> "Mic Live"
+        }
+        val speakerSuffix = if (isOpponentMuted) " • Speaker Muted" else ""
+
+        return when (connectionStatus) {
+            VoiceConnectionStatus.BOT_MATCH -> "Bot Match — Voice unavailable"
+            VoiceConnectionStatus.UNAVAILABLE -> "Voice unavailable"
+            VoiceConnectionStatus.PERMISSION_DENIED -> "Allow mic permission to talk$speakerSuffix"
+            VoiceConnectionStatus.WAITING_FOR_PEER -> "$micPart • Voice ready for opponent$speakerSuffix"
+            VoiceConnectionStatus.CONNECTING -> "$micPart • Connecting voice...$speakerSuffix"
+            VoiceConnectionStatus.DISCONNECTED -> "$micPart • Reconnecting voice...$speakerSuffix"
+            VoiceConnectionStatus.FAILED -> "Voice connection failed — tap mic to retry$speakerSuffix"
+            VoiceConnectionStatus.CONNECTED -> {
+                if (isOpponentMuted) {
+                    "$micPart • Speaker Muted"
+                } else if (isMicMuted) {
+                    "Muted • Hearing opponent"
+                } else {
+                    "Mic Live • Two-way audio active"
+                }
+            }
+            VoiceConnectionStatus.IDLE -> if (isOpponentMuted) "$micPart • Speaker Muted" else "$micPart — tap mic to talk"
         }
     }
 

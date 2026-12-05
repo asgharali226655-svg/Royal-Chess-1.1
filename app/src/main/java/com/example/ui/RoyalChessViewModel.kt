@@ -2,7 +2,11 @@ package com.example.ui
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -43,7 +47,10 @@ import com.example.data.preferences.UserPreferences
 import com.example.data.preferences.UserPreferencesRepository
 import com.google.firebase.auth.FirebaseAuth
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -57,7 +64,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 @Immutable
@@ -67,7 +77,9 @@ data class GlobalMatchmakingUiState(
     val statusMessage: String = "",
     val matchedOpponentName: String? = null,
     val matchedOpponentCountry: String? = null,
-    val matchedOpponentElo: Int? = null
+    val matchedOpponentElo: Int? = null,
+    val showNoInternetDialog: Boolean = false,
+    val noInternetMessage: String = ""
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -312,7 +324,9 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
 
     /**
      * Global Online Matchmaking via Cloud Firestore with a 15-second countdown and automatic
-     * AI Bot fallback. Immediately cancels the 15-second timer the moment a real player joins.
+     * AI Bot fallback. Verifies active internet before starting and on every countdown tick;
+     * if mobile data/Wi-Fi is off or there is no active internet package, stops search & timer
+     * immediately and presents the "No Internet Connection" dialog.
      */
     fun startGlobalMatchmaking(
         onMatchReady: (roomCode: String, assignedColor: PieceColor, isPrivateRoom: Boolean) -> Unit
@@ -321,6 +335,11 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
         matchmakingJob?.cancel()
 
         matchmakingJob = viewModelScope.launch {
+            if (!hasActiveInternetAccess()) {
+                triggerNoInternetPopup()
+                return@launch
+            }
+
             val prefs = preferencesRepository.userPreferencesFlow.first()
             val timeControl = prefs.defaultTimeControl
             val timeoutSec = OnlineMatchRepository.GLOBAL_MATCHMAKING_TIMEOUT_SECONDS
@@ -343,11 +362,17 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
                 return@launch
             }
 
+            if (!hasActiveInternetAccess()) {
+                triggerNoInternetPopup()
+                return@launch
+            }
+
             // Step 2: Enqueue our ticket in Firestore and race a 15-second countdown against real-time match notifications
             val ticketId = onlineMatchRepository.enqueueGlobalTicket(prefs, timeControl)
             activeQueueTicketId = ticketId
 
             val humanMatchDeferred = CompletableDeferred<GlobalMatchFound>()
+            val connectivityLostSignal = CompletableDeferred<Unit>()
             val listenerJob = if (ticketId != null) {
                 launch {
                     val found = onlineMatchRepository.observeGlobalQueueTicket(ticketId)
@@ -361,7 +386,11 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
 
             val countdownJob = launch {
                 for (sec in timeoutSec downTo 1) {
-                    if (humanMatchDeferred.isCompleted) break
+                    if (!isActive || humanMatchDeferred.isCompleted || connectivityLostSignal.isCompleted) break
+                    if (!hasActiveInternetAccess()) {
+                        connectivityLostSignal.complete(Unit)
+                        break
+                    }
                     _globalMatchmakingState.value = GlobalMatchmakingUiState(
                         isSearching = true,
                         remainingSeconds = sec,
@@ -376,7 +405,14 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
             }
 
             val matchedHuman = withTimeoutOrNull(timeoutSec * 1_000L) {
-                humanMatchDeferred.await()
+                val lossWatcher = launch {
+                    connectivityLostSignal.await()
+                }
+                while (!humanMatchDeferred.isCompleted && !connectivityLostSignal.isCompleted) {
+                    delay(150L)
+                }
+                lossWatcher.cancel()
+                if (humanMatchDeferred.isCompleted) humanMatchDeferred.await() else null
             }
 
             // Immediately stop both countdown and ticket listener once resolved
@@ -387,10 +423,21 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
             activeQueueTicketId = null
             onlineMatchRepository.cancelGlobalQueueTicket(currentTicket)
 
+            if (connectivityLostSignal.isCompleted || (matchedHuman == null && !hasActiveInternetAccess())) {
+                triggerNoInternetPopup()
+                return@launch
+            }
+
             val resolvedMatch = matchedHuman
                 ?: onlineMatchRepository.createRealisticAiFallbackMatch(prefs, timeControl)
 
             finalizeGlobalMatch(resolvedMatch, onMatchReady)
+        }
+    }
+
+    fun dismissNoInternetDialog() {
+        _globalMatchmakingState.update {
+            it.copy(showNoInternetDialog = false, noInternetMessage = "")
         }
     }
 
@@ -404,6 +451,71 @@ class RoyalChessViewModel(application: Application) : AndroidViewModel(applicati
             viewModelScope.launch {
                 onlineMatchRepository.cancelGlobalQueueTicket(ticket)
             }
+        }
+    }
+
+    private fun triggerNoInternetPopup() {
+        val ticket = activeQueueTicketId
+        activeQueueTicketId = null
+        _globalMatchmakingState.value = GlobalMatchmakingUiState(
+            isSearching = false,
+            remainingSeconds = OnlineMatchRepository.GLOBAL_MATCHMAKING_TIMEOUT_SECONDS,
+            statusMessage = "",
+            showNoInternetDialog = true,
+            noInternetMessage = "Mobile data or Wi-Fi is off, or there is no active internet package. Please check your internet connection and try again."
+        )
+        if (ticket != null) {
+            viewModelScope.launch {
+                onlineMatchRepository.cancelGlobalQueueTicket(ticket)
+            }
+        }
+    }
+
+    private fun hasUsableNetworkTransport(): Boolean {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val activeNetwork = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
+        ) {
+            return false
+        }
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+    }
+
+    private suspend fun hasActiveInternetAccess(): Boolean {
+        if (!hasUsableNetworkTransport()) return false
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val activeNetwork = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
+        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+            return true
+        }
+        // Probe actual internet reachability when transport is up without validated capability
+        // (e.g., SIM data enabled with no active data package or captive portal).
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val url = URL("https://clients3.google.com/generate_204")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 1_500
+                    readTimeout = 1_500
+                    instanceFollowRedirects = false
+                    useCaches = false
+                    requestMethod = "GET"
+                }
+                try {
+                    conn.connect()
+                    conn.responseCode == 204
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrDefault(false)
         }
     }
 

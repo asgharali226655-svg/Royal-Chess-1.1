@@ -39,8 +39,8 @@ object RoyalVipPaymentConfig {
     const val BANK_ACCOUNT_TITLE = "Asghar Ali"
     const val BANK_IBAN = "PK59NBPA1327004517611244"
 
-    const val WHATSAPP_NUMBER_INTL = "923434213950"
-    const val WHATSAPP_DISPLAY_NUMBER = "+92 343 4213950"
+    const val WHATSAPP_NUMBER_INTL = "923432313950"
+    const val WHATSAPP_DISPLAY_NUMBER = "03432313950"
 
     const val PLAN_MONTHLY_LABEL = "Royal VIP Monthly - PKR 499"
     const val PLAN_YEARLY_LABEL = "Royal VIP Yearly - PKR 2,999"

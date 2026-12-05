@@ -636,6 +636,27 @@ fun RoyalVipPassSheet(
                             )
                         }
                     }
+
+                    // WhatsApp Verification Number Row
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        border = BorderStroke(1.dp, extended.cardBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            PaymentCopyDetailRow(
+                                label = "WhatsApp Payment Verification",
+                                value = RoyalVipPaymentConfig.WHATSAPP_DISPLAY_NUMBER,
+                                testTag = "vip_copy_whatsapp_number",
+                                onCopy = { copyDetail("WhatsApp Verification Number", RoyalVipPaymentConfig.WHATSAPP_DISPLAY_NUMBER) }
+                            )
+                        }
+                    }
                 }
             }
 
@@ -757,7 +778,7 @@ fun RoyalVipPassSheet(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             Text(
-                text = "Activation Info: Your WhatsApp message automatically includes your Display Name, Email, Account UID (${userUid.ifBlank { "Guest" }}), and selected VIP plan. Once your payment is verified, your Royal VIP Pass activates via Cloud Firestore — tap Refresh VIP Status to unlock perks immediately.",
+                text = "Activation Info: Your WhatsApp message to ${RoyalVipPaymentConfig.WHATSAPP_DISPLAY_NUMBER} automatically includes your Display Name, Email, Account UID (${userUid.ifBlank { "Guest" }}), and selected VIP plan. Once your payment is verified, your Royal VIP Pass activates via Cloud Firestore — tap Refresh VIP Status to unlock perks immediately.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

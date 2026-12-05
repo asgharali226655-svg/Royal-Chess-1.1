@@ -787,6 +787,7 @@ private fun OnlineVoiceControlBar(
     val extended = RoyalChessThemeTokens.extendedColors
     val isPermissionDenied = !voiceState.isBotMatch && (micPermissionDenied || voiceState.isPermissionDenied)
     val isLiveMic = !voiceState.isBotMatch && !isPermissionDenied && !voiceState.isMicMuted
+    val isSpeakerMuted = !voiceState.isBotMatch && voiceState.isOpponentMuted
     Surface(
         modifier = modifier.testTag("online_voice_control_bar"),
         shape = RoundedCornerShape(14.dp),
@@ -804,11 +805,16 @@ private fun OnlineVoiceControlBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -821,31 +827,33 @@ private fun OnlineVoiceControlBar(
                     StatusPill(
                         text = when {
                             voiceState.isBotMatch -> "BOT MATCH"
-                            isPermissionDenied -> "PERMISSION DENIED"
-                            voiceState.isOpponentMuted -> "OPPONENT MUTED"
-                            voiceState.isConnecting -> "CONNECTING"
-                            !voiceState.isMicMuted && voiceState.isConnected -> "MIC ON"
-                            !voiceState.isMicMuted -> "MIC ON"
+                            isPermissionDenied -> "MIC DENIED"
+                            isLiveMic -> "MIC LIVE"
                             else -> "MUTED"
                         },
                         tone = when {
                             voiceState.isBotMatch -> PillTone.NEUTRAL
                             isPermissionDenied -> PillTone.NEUTRAL
-                            isLiveMic && !voiceState.isOpponentMuted -> PillTone.ROYAL
+                            isLiveMic -> PillTone.ROYAL
                             else -> PillTone.NEUTRAL
                         }
                     )
+                    if (isSpeakerMuted) {
+                        StatusPill(
+                            text = "SPEAKER MUTED",
+                            tone = PillTone.NEUTRAL
+                        )
+                    }
                 }
                 Text(
                     text = when {
                         voiceState.isBotMatch -> "Bot Match — Voice chat disabled for AI opponents"
-                        isPermissionDenied -> "Permission Denied — Tap mic to allow microphone"
+                        isPermissionDenied -> "Allow microphone permission to talk"
                         else -> voiceState.statusText
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = if (isPermissionDenied) RoyalError else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 2
                 )
             }
 
@@ -885,16 +893,16 @@ private fun OnlineVoiceControlBar(
                         .testTag("online_voice_speaker_toggle")
                 ) {
                     Icon(
-                        imageVector = if (voiceState.isSpeakerOn && !voiceState.isBotMatch) {
+                        imageVector = if (!isSpeakerMuted && !voiceState.isBotMatch) {
                             Icons.AutoMirrored.Rounded.VolumeUp
                         } else {
                             Icons.AutoMirrored.Rounded.VolumeOff
                         },
-                        contentDescription = if (voiceState.isSpeakerOn) "Switch to earpiece" else "Enable speakerphone",
+                        contentDescription = if (isSpeakerMuted) "Unmute incoming speaker" else "Mute incoming speaker",
                         tint = when {
                             voiceState.isBotMatch -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                            voiceState.isSpeakerOn -> RoyalBlue
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            isSpeakerMuted -> RoyalError
+                            else -> RoyalBlue
                         }
                     )
                 }

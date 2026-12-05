@@ -196,14 +196,18 @@ class OnlineMatchViewModel(application: Application) : AndroidViewModel(applicat
         val uid = onlineMatchRepo.resolvePlayerId(preferences)
         val isCaller = _uiState.value.myColor == PieceColor.WHITE
         val resolvedPrivate = session?.isPrivateRoom ?: activeIsPrivateRoom
-        voiceSessionBound = true
-        voiceChatManager.joinRoom(
-            roomCode = roomCode,
-            userId = uid,
-            isCaller = isCaller,
-            isPrivateRoom = resolvedPrivate,
-            hasAudioPermission = true
-        )
+        val waitingForPeer = session?.phase == OnlineRoomPhase.WAITING
+        if (!voiceSessionBound) {
+            voiceSessionBound = true
+            voiceChatManager.joinRoom(
+                roomCode = roomCode,
+                userId = uid,
+                isCaller = isCaller,
+                isPrivateRoom = resolvedPrivate,
+                hasAudioPermission = true,
+                waitingForOpponent = waitingForPeer
+            )
+        }
         voiceChatManager.setMicMuted(muted = false, hasAudioPermission = true)
     }
 
@@ -216,7 +220,7 @@ class OnlineMatchViewModel(application: Application) : AndroidViewModel(applicat
 
     fun toggleSpeaker() {
         if (voiceState.value.isBotMatch) return
-        voiceChatManager.toggleSpeaker()
+        voiceChatManager.toggleIncomingSpeakerMute()
     }
 
     fun setOpponentAudioMuted(muted: Boolean) {
@@ -452,6 +456,10 @@ class OnlineMatchViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 }
 
+                if (!isFinished && !session.isAiFallback) {
+                    voiceChatManager.setRoomWaitingForOpponent(session.phase == OnlineRoomPhase.WAITING)
+                }
+
                 if (!voiceSessionBound && !isFinished) {
                     voiceSessionBound = true
                     if (session.isAiFallback) {
@@ -463,7 +471,8 @@ class OnlineMatchViewModel(application: Application) : AndroidViewModel(applicat
                             userId = uid,
                             isCaller = myColor == PieceColor.WHITE,
                             isPrivateRoom = session.isPrivateRoom || isPrivateRoom,
-                            hasAudioPermission = lastKnownAudioPermission
+                            hasAudioPermission = lastKnownAudioPermission,
+                            waitingForOpponent = session.phase == OnlineRoomPhase.WAITING
                         )
                     }
                 }

@@ -13,9 +13,12 @@ import com.example.core.chess.model.PieceStyle
 import com.example.core.chess.model.PieceType
 import com.example.core.chess.model.Square
 import com.example.core.chess.model.ThemeTier
+import com.example.core.voice.VoiceChatManager
+import com.example.core.voice.VoiceIceConfig
 import com.example.data.firebase.CloudUserProfile
 import com.example.data.firebase.OnlineMatchRepository
 import com.example.data.firebase.ProfileAvatarRepository
+import com.example.ui.GlobalMatchmakingUiState
 import com.example.ui.components.resolveOfflineMatchEndInfo
 import com.example.ui.components.resolveOnlineMatchEndInfo
 import org.junit.Assert.assertEquals
@@ -173,7 +176,7 @@ class OnlineMatchCodecTest {
 
     @Test
     fun unityAdsAndMatchmakingConfigurationMatchRequirements() {
-        assertEquals("600484667", UnityAdsManager.UNITY_ANDROID_GAME_ID)
+        assertEquals("800484667", UnityAdsManager.UNITY_ANDROID_GAME_ID)
         assertEquals("BP_Interstitial_Android", UnityAdsManager.PLACEMENT_INTERSTITIAL)
         assertEquals("BP_Rewarded_Android", UnityAdsManager.PLACEMENT_REWARDED)
         assertEquals("BP_Banner_Android", UnityAdsManager.PLACEMENT_BANNER)
@@ -199,6 +202,8 @@ class OnlineMatchCodecTest {
         assertEquals("National Bank of Pakistan (NBP)", RoyalVipPaymentConfig.BANK_NAME)
         assertEquals("Asghar Ali", RoyalVipPaymentConfig.BANK_ACCOUNT_TITLE)
         assertEquals("PK59NBPA1327004517611244", RoyalVipPaymentConfig.BANK_IBAN)
+        assertEquals("03432313950", RoyalVipPaymentConfig.WHATSAPP_DISPLAY_NUMBER)
+        assertEquals("923432313950", RoyalVipPaymentConfig.WHATSAPP_NUMBER_INTL)
 
         val message = RoyalVipPaymentConfig.buildWhatsAppProofMessage(
             displayName = "AsgharALi",
@@ -217,7 +222,7 @@ class OnlineMatchCodecTest {
             userUid = "uid_12345",
             selectedProductId = BillingUiState.PRODUCT_ROYAL_VIP_MONTHLY
         )
-        assertTrue(url.startsWith("https://wa.me/923434213950?text="))
+        assertTrue(url.startsWith("https://wa.me/923432313950?text="))
         assertTrue(url.contains("Royal%20VIP%20Monthly%20-%20PKR%20499"))
     }
 
@@ -238,5 +243,36 @@ class OnlineMatchCodecTest {
             "royal_vip_yearly",
             CloudUserProfile.resolveVipProductId(isVip = true, vipPlan = "Royal VIP Yearly")
         )
+    }
+
+    @Test
+    fun webrtcIceServersSupportStunDefaultsAndOptionalTurnConfig() {
+        val defaultServers = VoiceChatManager.buildIceServers(VoiceIceConfig())
+        assertEquals(VoiceChatManager.DEFAULT_STUN_URLS.size, defaultServers.size)
+
+        val placeholderIgnored = VoiceChatManager.buildIceServers(
+            VoiceIceConfig(turnUrl = VoiceChatManager.TURN_URL_PLACEHOLDER)
+        )
+        assertEquals(VoiceChatManager.DEFAULT_STUN_URLS.size, placeholderIgnored.size)
+
+        val withTurn = VoiceChatManager.buildIceServers(
+            VoiceIceConfig(
+                turnUrl = "turn:relay.royalchess.test:3478?transport=udp, turns:relay.royalchess.test:5349?transport=tcp",
+                turnUsername = "royal_user",
+                turnCredential = "royal_secret"
+            )
+        )
+        assertEquals(VoiceChatManager.DEFAULT_STUN_URLS.size + 2, withTurn.size)
+        val turnServer = withTurn.last()
+        assertEquals("royal_user", turnServer.username)
+        assertEquals("royal_secret", turnServer.password)
+    }
+
+    @Test
+    fun globalMatchmakingStateDefaultsToNotSearchingAndNoInternetDialogHidden() {
+        val state = GlobalMatchmakingUiState()
+        assertFalse(state.isSearching)
+        assertFalse(state.showNoInternetDialog)
+        assertEquals(15, state.remainingSeconds)
     }
 }
